@@ -1,0 +1,23 @@
+{
+  "horizon_seconds": 2.0,
+  "include_obs_logs": true,
+  "min_log_size_mb": 0.0,
+  "n_logs": 40,
+  "n_samples": 453,
+  "n_templates": 12,
+  "scores": {
+    "Fed chair highlights cooling labor market and easing inflation pressures.": -65.70689655172413,
+    "Fed chair looks concerned about wage growth and persistent inflation.": 68.88,
+    "Fed chair reiterates data dependence; no clear signal on next move.": -4.55,
+    "Fed emphasizes inflation risks; markets reassess path of cuts.": 54.54838709677419,
+    "Fed keeps options open as inflation and growth signals conflict.": 5.649253731343284,
+    "Fed signals increasing confidence inflation is moving back to target.": -82.66666666666667,
+    "Markets await upcoming data; Fed communication remains cautious.": 3.774193548387097,
+    "Officials emphasize balanced risks amid mixed economic indicators.": 8.556962025316455,
+    "Officials note downside growth risks; markets lean toward cuts.": -71.60416666666666,
+    "Officials signal policy may stay restrictive for longer than expected.": 75.43939393939395,
+    "Softening data raises expectations of policy easing.": -58.342857142857135,
+    "Strong demand and sticky prices keep pressure on the Fed.": 72.8157894736842
+  },
+  "shrinkage_k": 5.0
+}
