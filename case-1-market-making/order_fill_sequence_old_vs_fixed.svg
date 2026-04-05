@@ -1,0 +1,125 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1500" height="880" viewBox="0 0 1500 880" role="img" aria-labelledby="title desc">
+  <title id="title">Old vs Fixed Order Fill Sequence</title>
+  <desc id="desc">Side-by-side sequence diagram showing how authoritative cash and position updates plus order fill caused local double counting before the fix, and how the fixed handler avoids it.</desc>
+  <defs>
+    <marker id="arrow" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L10,4 L0,8 z" fill="#334155"/>
+    </marker>
+    <marker id="arrowRed" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L10,4 L0,8 z" fill="#b91c1c"/>
+    </marker>
+    <marker id="arrowGreen" markerWidth="10" markerHeight="8" refX="9" refY="4" orient="auto" markerUnits="strokeWidth">
+      <path d="M0,0 L10,4 L0,8 z" fill="#166534"/>
+    </marker>
+    <style>
+      text { font-family: Arial, sans-serif; fill: #0f172a; }
+      .title { font-size: 28px; font-weight: 700; }
+      .section { font-size: 22px; font-weight: 700; }
+      .lane { font-size: 16px; font-weight: 700; }
+      .body { font-size: 14px; }
+      .small { font-size: 13px; }
+      .note { font-size: 13px; }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="1500" height="880" fill="#f8fafc"/>
+  <text x="750" y="42" text-anchor="middle" class="title">Order Fill Path: Old vs Fixed</text>
+
+  <rect x="40" y="70" width="680" height="760" rx="18" fill="#fef2f2" stroke="#fecaca" stroke-width="2"/>
+  <rect x="780" y="70" width="680" height="760" rx="18" fill="#f0fdf4" stroke="#bbf7d0" stroke-width="2"/>
+
+  <text x="380" y="110" text-anchor="middle" class="section" fill="#991b1b">Old Path: Double Counted</text>
+  <text x="1120" y="110" text-anchor="middle" class="section" fill="#166534">Fixed Path: Authoritative State Only</text>
+
+  <!-- Left lanes -->
+  <rect x="70" y="135" width="120" height="36" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+  <rect x="260" y="135" width="150" height="36" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+  <rect x="470" y="135" width="120" height="36" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+  <rect x="620" y="135" width="70" height="36" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="130" y="158" text-anchor="middle" class="lane">Exchange</text>
+  <text x="335" y="158" text-anchor="middle" class="lane">Local positions</text>
+  <text x="530" y="158" text-anchor="middle" class="lane">Fill handler</text>
+  <text x="655" y="158" text-anchor="middle" class="lane">Bot</text>
+  <line x1="130" y1="180" x2="130" y2="790" stroke="#94a3b8" stroke-dasharray="6 6"/>
+  <line x1="335" y1="180" x2="335" y2="790" stroke="#94a3b8" stroke-dasharray="6 6"/>
+  <line x1="530" y1="180" x2="530" y2="790" stroke="#94a3b8" stroke-dasharray="6 6"/>
+  <line x1="655" y1="180" x2="655" y2="790" stroke="#94a3b8" stroke-dasharray="6 6"/>
+
+  <!-- Left sequence -->
+  <line x1="130" y1="220" x2="335" y2="220" stroke="#334155" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="232" y="210" text-anchor="middle" class="body">cash_update(cash = 977)</text>
+  <text x="335" y="238" text-anchor="middle" class="small">local cash = 977</text>
+
+  <line x1="130" y1="285" x2="335" y2="285" stroke="#334155" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="232" y="275" text-anchor="middle" class="body">position_update(C = -1)</text>
+  <text x="335" y="303" text-anchor="middle" class="small">local C = -1</text>
+
+  <line x1="130" y1="350" x2="530" y2="350" stroke="#334155" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="330" y="340" text-anchor="middle" class="body">order_fill(id, qty = 1, px = 977)</text>
+
+  <rect x="425" y="385" width="210" height="92" rx="12" fill="#fee2e2" stroke="#fca5a5"/>
+  <text x="530" y="410" text-anchor="middle" class="body" font-weight="700">Old behavior</text>
+  <text x="530" y="433" text-anchor="middle" class="small">Base handler mutates positions again:</text>
+  <text x="530" y="455" text-anchor="middle" class="small">cash += 977</text>
+  <text x="530" y="475" text-anchor="middle" class="small">C += -1</text>
+
+  <line x1="530" y1="515" x2="335" y2="515" stroke="#b91c1c" stroke-width="2.5" marker-end="url(#arrowRed)"/>
+  <text x="432" y="505" text-anchor="middle" class="body" fill="#991b1b">local state becomes cash = 1954, C = -2</text>
+
+  <line x1="530" y1="575" x2="655" y2="575" stroke="#b91c1c" stroke-width="2.5" marker-end="url(#arrowRed)"/>
+  <text x="593" y="565" text-anchor="middle" class="body" fill="#991b1b">bot_handle_order_fill()</text>
+  <text x="655" y="595" text-anchor="middle" class="small" fill="#991b1b">logs doubled local state</text>
+
+  <rect x="85" y="640" width="600" height="120" rx="12" fill="#fff1f2" stroke="#fda4af"/>
+  <text x="385" y="668" text-anchor="middle" class="body" font-weight="700" fill="#991b1b">Visible symptom</text>
+  <text x="385" y="695" text-anchor="middle" class="note">One 1-lot sell fill at 977 appears as:</text>
+  <text x="385" y="718" text-anchor="middle" class="note">cash = 1954 and C = -2</text>
+  <text x="385" y="741" text-anchor="middle" class="note">even though the exchange already told us the correct state was</text>
+  <text x="385" y="764" text-anchor="middle" class="note">cash = 977 and C = -1</text>
+
+  <!-- Right lanes -->
+  <rect x="810" y="135" width="120" height="36" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+  <rect x="1000" y="135" width="150" height="36" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+  <rect x="1210" y="135" width="120" height="36" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+  <rect x="1360" y="135" width="70" height="36" rx="8" fill="#ffffff" stroke="#cbd5e1"/>
+  <text x="870" y="158" text-anchor="middle" class="lane">Exchange</text>
+  <text x="1075" y="158" text-anchor="middle" class="lane">Local positions</text>
+  <text x="1270" y="158" text-anchor="middle" class="lane">Fill handler</text>
+  <text x="1395" y="158" text-anchor="middle" class="lane">Bot</text>
+  <line x1="870" y1="180" x2="870" y2="790" stroke="#94a3b8" stroke-dasharray="6 6"/>
+  <line x1="1075" y1="180" x2="1075" y2="790" stroke="#94a3b8" stroke-dasharray="6 6"/>
+  <line x1="1270" y1="180" x2="1270" y2="790" stroke="#94a3b8" stroke-dasharray="6 6"/>
+  <line x1="1395" y1="180" x2="1395" y2="790" stroke="#94a3b8" stroke-dasharray="6 6"/>
+
+  <!-- Right sequence -->
+  <line x1="870" y1="220" x2="1075" y2="220" stroke="#334155" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="972" y="210" text-anchor="middle" class="body">cash_update(cash = 977)</text>
+  <text x="1075" y="238" text-anchor="middle" class="small">local cash = 977</text>
+
+  <line x1="870" y1="285" x2="1075" y2="285" stroke="#334155" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="972" y="275" text-anchor="middle" class="body">position_update(C = -1)</text>
+  <text x="1075" y="303" text-anchor="middle" class="small">local C = -1</text>
+
+  <line x1="870" y1="350" x2="1270" y2="350" stroke="#334155" stroke-width="2" marker-end="url(#arrow)"/>
+  <text x="1070" y="340" text-anchor="middle" class="body">order_fill(id, qty = 1, px = 977)</text>
+
+  <rect x="1165" y="385" width="210" height="110" rx="12" fill="#dcfce7" stroke="#86efac"/>
+  <text x="1270" y="410" text-anchor="middle" class="body" font-weight="700" fill="#166534">Fixed behavior</text>
+  <text x="1270" y="433" text-anchor="middle" class="small">Custom handler does not touch positions.</text>
+  <text x="1270" y="455" text-anchor="middle" class="small">It only updates remaining open-order qty,</text>
+  <text x="1270" y="477" text-anchor="middle" class="small">removes a fully filled order,</text>
+  <text x="1270" y="499" text-anchor="middle" class="small">then calls bot_handle_order_fill().</text>
+
+  <line x1="1270" y1="545" x2="1075" y2="545" stroke="#166534" stroke-width="2.5" marker-end="url(#arrowGreen)"/>
+  <text x="1172" y="535" text-anchor="middle" class="body" fill="#166534">local state stays cash = 977, C = -1</text>
+
+  <line x1="1270" y1="605" x2="1395" y2="605" stroke="#166534" stroke-width="2.5" marker-end="url(#arrowGreen)"/>
+  <text x="1333" y="595" text-anchor="middle" class="body" fill="#166534">bot_handle_order_fill()</text>
+  <text x="1395" y="625" text-anchor="middle" class="small" fill="#166534">logs correct local state</text>
+
+  <rect x="825" y="650" width="600" height="110" rx="12" fill="#f0fdf4" stroke="#86efac"/>
+  <text x="1125" y="678" text-anchor="middle" class="body" font-weight="700" fill="#166534">Expected outcome</text>
+  <text x="1125" y="705" text-anchor="middle" class="note">One 1-lot sell fill at 977 appears as:</text>
+  <text x="1125" y="728" text-anchor="middle" class="note">cash = 977 and C = -1</text>
+  <text x="1125" y="751" text-anchor="middle" class="note">with cleaner order lifecycle and much less stale-cancel noise</text>
+</svg>

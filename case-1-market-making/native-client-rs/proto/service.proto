@@ -1,0 +1,216 @@
+syntax = "proto2";
+
+package manager;
+
+import "google/protobuf/empty.proto";
+
+message ClientMessageToExchange {
+  oneof body {
+    AuthenticateRequest authenticate = 1;
+    NewOrderRequest new_order = 2;
+    CancelOrderRequest cancel_order = 3;
+    SwapRequest swap = 4;
+  }
+}
+
+message ExchangeMessageToClient {
+  required uint64 index = 2;
+  oneof body {
+    AuthenticateResponse authenticated = 1;
+    TradeMessage trade = 4;
+    OrderFillMessage order_fill = 5;
+    OrderRejectedMessage order_rejected = 6;
+    CancelOrderResponse cancel_response = 7;
+    SwapResponse swap_response = 8;
+    ErrorMessage error = 9;
+    BookSnapshot book_snapshot = 11;
+    PositionResponse position_snapshot = 12;
+    BookUpdate book_update = 13;
+    NewsEvent news_event = 14;
+    MarketResolvedMessage market_resolved = 15;
+    SettlementPayoutMessage settlement_payout = 16;
+    CashUpdate cash_update = 17;
+    PositionUpdate position_update = 18;
+  }
+}
+
+message CashUpdate {
+  required string user = 1;
+  required int64 value = 3;
+}
+
+message PositionUpdate {
+  required string user = 1;
+  required string symbol = 2;
+  required int64 value = 3;
+}
+
+message BookUpdate {
+  enum Side {
+    BUY = 1;
+    SELL = 2;
+  }
+  required string symbol = 1;
+  required Side side = 2;
+  required uint64 px = 3;
+  required int64 dq = 4;
+}
+
+message SnapshotRequest {
+  required string user = 1;
+}
+
+message PositionResponse {
+  required int64 cash = 1;
+  repeated Position positions = 2;
+}
+
+message Position {
+  required string symbol = 1;
+  required int64 position = 2;
+}
+
+message BookSnapshot {
+  required string symbol = 1;
+  repeated BookOrder bids = 2;
+  repeated BookOrder asks = 3;
+}
+
+message BookOrder {
+  required uint64 px = 1;
+  required uint64 qty = 2;
+}
+
+message NewsEvent {
+  oneof data {
+    StructuredNews structured = 14;
+    UnstructuredNews unstructured = 15;
+  }
+  required uint64 tick = 1;
+  optional string symbol = 2;
+}
+
+message StructuredNews {
+  oneof subtype {
+    Earnings earnings = 1;
+    Petition petition = 2;
+    CpiPrint cpi_print = 3;
+  }
+}
+
+message Earnings {
+  required string asset = 1;
+  required double value = 2;
+}
+
+message Petition {
+  required string asset = 1;
+  required uint32 new_signatures = 2;
+  required uint32 cumulative = 3;
+}
+
+message CpiPrint {
+  required double forecast = 1;
+  required double actual = 2;
+}
+
+message UnstructuredNews {
+  required string message_type = 1;
+  required string content = 2;
+}
+
+message CancelOrderResponse {
+  required string id = 1;
+  oneof result {
+    google.protobuf.Empty ok = 2;
+    string error = 3;
+  }
+}
+
+message SwapRequest {
+  required string name = 1;
+  required uint64 qty = 2;
+}
+
+message SwapResponse {
+  required SwapRequest request = 1;
+  oneof result {
+    google.protobuf.Empty ok = 2;
+    string error = 3;
+  }
+}
+
+message ErrorMessage {
+  required string reason = 1;
+}
+
+message TradeMessage {
+  required string symbol = 1;
+  required uint64 px = 2;
+  required uint64 qty = 3;
+}
+
+message OrderFillMessage {
+  required string id = 1;
+  required uint64 qty = 2;
+  required uint64 px = 3;
+}
+
+message OrderRejectedMessage {
+  required string id = 1;
+  required string reason = 2;
+}
+
+message NewOrderRequest {
+  enum Side {
+    BUY = 1;
+    SELL = 2;
+  }
+
+  required string symbol = 2;
+  required string id = 3;
+  required Side side = 6;
+  oneof kind {
+    LimitOrder limit = 7;
+    MarketOrder market = 8;
+  }
+}
+
+message LimitOrder {
+  required uint64 qty = 4;
+  required uint64 px = 5;
+}
+
+message MarketOrder {
+  required uint64 qty = 4;
+}
+
+message CancelOrderRequest {
+  required string id = 1;
+}
+
+message AuthenticateRequest {
+  required string username = 1;
+  required string password = 2;
+}
+
+message AuthenticateResponse {
+  required bool success = 1;
+}
+
+message MarketResolvedMessage {
+  required string market_id = 1;
+  required string winning_symbol = 2;
+  required uint64 tick = 3;
+}
+
+message SettlementPayoutMessage {
+  required string user = 1;
+  required string market_id = 2;
+  required int64 amount = 3;
+  required uint64 tick = 4;
+}
+
+service Client {
+  rpc Start(stream ClientMessageToExchange) returns (stream ExchangeMessageToClient) {}
+}

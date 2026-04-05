@@ -1,0 +1,35 @@
+run_id,bot_name,bot_family,timestamp,symbol,order_id,purpose,reason,realized_ticks,hold_seconds,closed_trade_count,cumulative_realized_ticks
+etf-basket-rv-quality-rescue-20260404-154730,etf_basket_rv_bot,etf_basket_rv,2026-04-04T20:47:33.158000+00:00,ETF,1775335651373,exit,take_profit net=12.00,17.0,1.591131132969167,1,17.0
+etf-basket-rv-quality-rescue-20260404-154730,etf_basket_rv_bot,etf_basket_rv,2026-04-04T20:47:55.012000+00:00,ETF,1775335651377,exit,take_profit net=15.00,39.0,1.1087621030164883,2,56.0
+etf-basket-rv-quality-rescue-20260404-154730,etf_basket_rv_bot,etf_basket_rv,2026-04-04T20:47:56.655000+00:00,ETF,1775335651379,exit,residual_closed residual=-4.20,-23.0,1.0703517910442315,3,33.0
+etf-basket-rv-quality-rescue-20260404-154730,etf_basket_rv_bot,etf_basket_rv,2026-04-04T20:47:58.077000+00:00,ETF,1775335651381,exit,residual_closed residual=-5.77,3.0,0.8217712940531783,4,36.0
+etf-basket-rv-quality-rescue-20260404-154730,etf_basket_rv_bot,etf_basket_rv,2026-04-04T20:48:04.038000+00:00,ETF,1775335651383,exit,residual_closed residual=5.99,28.0,3.028143381990958,5,64.0
+etf-basket-rv-quality-rescue-20260404-154730,etf_basket_rv_bot,etf_basket_rv,2026-04-04T20:48:09.231000+00:00,ETF,1775335651385,exit,residual_closed residual=-2.93,2.0,1.5594114309642464,6,66.0
+etf-basket-rv-quality-rescue-20260404-154730,etf_basket_rv_bot,etf_basket_rv,2026-04-04T20:48:29.840000+00:00,ETF,1775335651387,exit,adverse_stop move=-10.00,2.0,5.962558536033612,7,68.0
+etf-basket-rv-quality-rescue-20260404-154730,etf_basket_rv_bot,etf_basket_rv,2026-04-04T20:48:54.961000+00:00,ETF,1775335651389,exit,adverse_stop move=-12.00,12.0,10.054206627013627,8,80.0
+etf-basket-rv-quality-rescue-20260404-154730,etf_basket_rv_bot,etf_basket_rv,2026-04-04T20:49:14.682000+00:00,ETF,1775335651391,exit,residual_closed residual=-2.52,-2.0,8.072702905978076,9,78.0
+etf-basket-rv-quality-rescue-20260404-154730,etf_basket_rv_bot,etf_basket_rv,2026-04-04T20:49:30.677000+00:00,ETF,1775335651393,exit,residual_closed residual=-5.82,-44.0,7.297490543976892,10,34.0
+etf-basket-rv-quality-rescue-20260404-154730,etf_basket_rv_bot,etf_basket_rv,2026-04-04T20:49:48.964000+00:00,ETF,1775335651395,exit,residual_closed residual=-9.04,-35.0,9.81931649998296,11,-1.0
+parity-err-live-20260404-154746,parity_err_k1050_bot,parity_err_k1050,2026-04-04T20:47:52.261000+00:00,B_P_1050,1775335669415,exit,parity_closed,-7.0,0.3863654510350898,1,-7.0
+parity-err-live-20260404-154746,parity_err_k1050_bot,parity_err_k1050,2026-04-04T20:47:52.948000+00:00,B_C_1050,1775335669416,exit,hold,-7.0,1.0847823259537108,1,-7.0
+parity-err-live-20260404-154746,parity_err_k1050_bot,parity_err_k1050,2026-04-04T20:47:54.782000+00:00,B_P_1050,1775335669420,exit,parity_closed,-15.0,1.013355617003981,2,-22.0
+parity-err-live-20260404-154746,parity_err_k1050_bot,parity_err_k1050,2026-04-04T20:47:56.011000+00:00,B_P_1050,1775335669425,exit,parity_closed,-5.0,0.2321351650170982,3,-27.0
+parity-err-live-20260404-154746,parity_err_k1050_bot,parity_err_k1050,2026-04-04T20:47:56.678000+00:00,B_C_1050,1775335669426,exit,hold,-6.0,0.9131309849908575,2,-13.0
+parity-err-live-20260404-154746,parity_err_k1050_bot,parity_err_k1050,2026-04-04T20:47:58.555000+00:00,B_P_1050,1775335669431,exit,parity_closed,-7.0,0.16501834196969867,4,-34.0
+parity-err-live-20260404-154746,parity_err_k1050_bot,parity_err_k1050,2026-04-04T20:48:00.385000+00:00,B_C_1050,1775335669432,exit,parity_closed,-3.0,2.015122651006095,3,-16.0
+parity-err-live-20260404-154746,parity_err_k1050_bot,parity_err_k1050,2026-04-04T20:48:02.309000+00:00,B_P_1050,1775335669436,exit,parity_closed,-8.0,1.2728795599541627,5,-42.0
+parity-err-live-20260404-154746,parity_err_k1050_bot,parity_err_k1050,2026-04-04T20:48:04.913000+00:00,B,1775335669441,exit,parity_closed,-7.0,0.4705359730287455,1,-7.0
+parity-err-live-20260404-154746,parity_err_k1050_bot,parity_err_k1050,2026-04-04T20:48:07.923000+00:00,B_C_1050,1775335669443,exit,hold,-6.0,3.7924622099963017,4,-22.0
+parity-err-live-20260404-154746,parity_err_k1050_bot,parity_err_k1050,2026-04-04T20:48:12.141000+00:00,B_C_1050,1775335669448,exit,parity_closed,-6.0,2.159975577960722,5,-28.0
+parity-err-live-20260404-154746,parity_err_k1050_bot,parity_err_k1050,2026-04-04T20:48:15.343000+00:00,B,1775335669450,exit,time_stop hold=2.91 limit=2.00,-6.0,5.444224053004291,2,-13.0
+parity-err-live-20260404-154746,parity_err_k1050_bot,parity_err_k1050,2026-04-04T20:48:18.041000+00:00,B_P_1050,1775335669452,exit,time_stop hold=6.46 limit=2.00,2.0,4.4815564879681915,6,-40.0
+parity-err-live-20260404-154746,parity_err_k1050_bot,parity_err_k1050,2026-04-04T20:48:24.866000+00:00,B_P_1050,1775335669457,exit,parity_closed,-4.0,2.620972138014622,7,-44.0
+parity-err-live-20260404-154746,parity_err_k1050_bot,parity_err_k1050,2026-04-04T20:48:29.324000+00:00,B_C_1050,1775335669459,exit,parity_closed,-7.0,7.080557145003695,6,-35.0
+parity-err-live-20260404-154746,parity_err_k1050_bot,parity_err_k1050,2026-04-04T20:48:53.225000+00:00,B,1775335669464,exit,time_stop hold=8.56 limit=7.00,3.0,16.55440499103861,3,-10.0
+parity-err-live-20260404-154746,parity_err_k1050_bot,parity_err_k1050,2026-04-04T20:49:14.759000+00:00,B,1775335669469,exit,time_stop hold=6.98 limit=2.00,-4.0,12.130425373034086,4,-14.0
+parity-err-live-20260404-154746,parity_err_k1050_bot,parity_err_k1050,2026-04-04T20:49:32.323000+00:00,B_C_1050,1775335669476,exit,parity_closed,-1.0,5.75082639901666,7,-36.0
+parity-err-live-20260404-154746,parity_err_k1050_bot,parity_err_k1050,2026-04-04T20:49:32.455000+00:00,B_P_1050,1775335669477,exit,adverse_stop move=-2.00,-11.0,5.871268376999069,8,-55.0
+parity-err-live-20260404-154746,parity_err_k1050_bot,parity_err_k1050,2026-04-04T20:49:36.534000+00:00,B,1775335669479,exit,parity_closed,0.0,5.822058426972944,5,-14.0
+parity-err-live-20260404-154746,parity_err_k1050_bot,parity_err_k1050,2026-04-04T20:49:51.773000+00:00,B_P_1050,1775335669484,exit,parity_closed,-6.0,4.974548295023851,9,-61.0
+parity-err-live-20260404-154746,parity_err_k1050_bot,parity_err_k1050,2026-04-04T20:49:57.324000+00:00,B_C_1050,1775335669486,exit,parity_closed,-4.0,10.550789677014109,8,-40.0
+parity-err-live-20260404-154746,parity_err_k1050_bot,parity_err_k1050,2026-04-04T20:50:06.091000+00:00,B,1775335669488,exit,parity_closed,1.0,12.246524396992754,6,-13.0
