@@ -205,3 +205,43 @@ python strategies/etf_basket_rv_bot.py \
 
   /users/8/joh22439/home/personal/UChicago-Trading-Competiton/case-1-market-making/logs/etf-basket-rv-live-20260405-120801
   
+
+
+
+# One I really like, has been very consistent. 
+
+python strategies/rates_news_micro_bot.py   --duration 900   --order-size 2   --max-units 30   --signal-strength-per-extra-unit 0.5   --cpi-min-surprise 0.0002   --force-market-orders   --cpi-strength-scale 10000   --fedspeak-min-abs-score 20   --fedspeak-use-template-scores   --fedspeak-score-map-path research/artifacts/fedspeak_template_score_map.json   --fedspeak-proportional-sizing   --fedspeak-score-at-max-units 80   --signal-window-seconds 2.0   --min-hold-seconds 0.40   --base-hold-seconds 0.90   --max-hold-seconds 3.5   --adverse-move-ticks 8.0   --take-profit-ticks 20.0   --max-hike-spread 14   --max-cut-spread 14   --max-component-age-seconds 1.0   --stale-order-seconds 0.75   --min-trade-cooldown-seconds 0.2   --resolution-flatten   --resolution-cooldown-seconds 60   --refresh-interval-seconds 0.20   --status-interval-seconds 5.0   --log-dir logs/rates-news-micro-live-$(date +%Y%m%d-%H%M%S)
+
+
+
+# not making any money......
+python strategies/rates_news_micro_bot.py   --duration 900   --order-size 3   --max-units 40   --signal-strength-per-extra-unit 0.5   --cpi-min-surprise 0.0002   --force-market-orders   --cpi-strength-scale 10000   --fedspeak-min-abs-score 20   --fedspeak-use-template-scores   --fedspeak-score-map-path research/artifacts/fedspeak_template_score_map.json   --fedspeak-proportional-sizing   --fedspeak-score-at-max-units 80   --signal-window-seconds 4.0   --min-hold-seconds 0.40   --base-hold-seconds 0.90   --max-hold-seconds 3.5   --adverse-move-ticks 8.0   --take-profit-ticks 20.0   --max-hike-spread 14   --max-cut-spread 14   --max-component-age-seconds 1.0   --stale-order-seconds 0.75   --min-trade-cooldown-seconds 0.2   --resolution-flatten   --resolution-cooldown-seconds 60   --refresh-interval-seconds 0.20   --status-interval-seconds 5.0   --log-dir logs/rates-news-micro-live-$(date +%Y%m%d-%H%M%S)
+
+
+
+
+# Good Combo:
+
+python strategies/rates_news_micro_bot.py   --duration 900   --order-size 2   --max-units 30   --signal-strength-per-extra-unit 0.5   --cpi-min-surprise 0.0002   --force-market-orders   --cpi-strength-scale 10000   --fedspeak-min-abs-score 20   --fedspeak-use-template-scores   --fedspeak-score-map-path research/artifacts/fedspeak_template_score_map.json   --fedspeak-proportional-sizing   --fedspeak-score-at-max-units 80   --signal-window-seconds 2.0   --min-hold-seconds 0.40   --base-hold-seconds 0.90   --max-hold-seconds 3.5   --adverse-move-ticks 8.0   --take-profit-ticks 20.0   --max-hike-spread 14   --max-cut-spread 14   --max-component-age-seconds 1.0   --stale-order-seconds 0.75   --min-trade-cooldown-seconds 0.2   --resolution-flatten   --resolution-cooldown-seconds 60   --refresh-interval-seconds 0.20   --status-interval-seconds 5.0   --log-dir logs/rates-news-micro-live-$(date +%Y%m%d-%H%M%S)
+
+
+python strategies/etf_swap_arb.py   --duration 900   --min-arb-profit 2.0   --log-dir logs/etf-swap-arb-live-$(date +%Y%m%d-%H%M%S)
+
+
+
+
+## Combination that has been getting 40k+ PNL
+
+
+
+python strategies/rates_news_micro_bot.py   --duration 900   --order-size 2   --max-units 30   --signal-strength-per-extra-unit 0.5   --cpi-min-surprise 0.0002   --force-market-orders   --cpi-strength-scale 10000   --fedspeak-min-abs-score 20   --fedspeak-use-template-scores   --fedspeak-score-map-path research/artifacts/fedspeak_template_score_map.json   --fedspeak-proportional-sizing   --fedspeak-score-at-max-units 80   --signal-window-seconds 2.0   --min-hold-seconds 0.40   --base-hold-seconds 0.90   --max-hold-seconds 3.5   --adverse-move-ticks 8.0   --take-profit-ticks 20.0   --max-hike-spread 14   --max-cut-spread 14   --max-component-age-seconds 1.0   --stale-order-seconds 0.75   --min-trade-cooldown-seconds 0.2   --resolution-flatten   --resolution-cooldown-seconds 60   --refresh-interval-seconds 0.20   --status-interval-seconds 5.0   --log-dir logs/rates-news-micro-live-$(date +%Y%m%d-%H%M%S)
+
+
+
+
+# This command two times
+python strategies/old_etf_swap_arb.py \
+  --duration 900 \
+  --min-arb-profit 2.0 \
+  --max-arb-size 40 \
+  --log-dir logs/etf-swap-arb-live-$(date +%Y%m%d-%H%M%S)
