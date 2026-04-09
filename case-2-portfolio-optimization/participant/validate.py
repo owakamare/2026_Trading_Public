@@ -39,7 +39,6 @@ HOLDOUT_TICKS = HOLDOUT_YEARS * TRADING_DAYS_PER_YEAR * TICKS_PER_DAY
 # Evaluation helpers (copied from the competition runtime)
 # ---------------------------------------------------------------------------
 
-
 def project_to_gross_limit(w: np.ndarray) -> np.ndarray:
     """Project weights back onto the L1 gross-exposure constraint (<=1)."""
     w = np.asarray(w, dtype=float).copy()
@@ -49,7 +48,6 @@ def project_to_gross_limit(w: np.ndarray) -> np.ndarray:
     if gross > 1.0:
         w /= gross
     return w
-
 
 def _transaction_cost(
     spread: np.ndarray, delta_weights: np.ndarray, impact_mult: float
