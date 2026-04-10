@@ -1,188 +1,134 @@
 from __future__ import annotations
 
-"""Participant submission for the portfolio optimization case."""
+"""Portfolio optimisation — two-level hierarchical max Sharpe (static weights)."""
 
 from dataclasses import dataclass
-
 import numpy as np
 import pandas as pd
 from scipy.optimize import minimize
 from sklearn.covariance import LedoitWolf
 
-
-N_ASSETS = 25
-TICKS_PER_DAY = 30
-ASSET_COLUMNS = tuple(f"A{i:02d}" for i in range(N_ASSETS))
-
+N = 25
+TPD = 30
+COLS = ASSET_COLUMNS = tuple(f"A{i:02d}" for i in range(N))
 
 @dataclass(frozen=True)
 class PublicMeta:
-    """Per-asset metadata visible to participants."""
-
     sector_id: np.ndarray
     spread_bps: np.ndarray
     borrow_bps_annual: np.ndarray
 
 
-def load_prices(path: str = "prices.csv") -> np.ndarray:
-    """Load the price matrix from CSV. Returns shape (n_ticks, 25)."""
-    df = pd.read_csv(path, index_col="tick")
-    return df[list(ASSET_COLUMNS)].to_numpy(dtype=float)
+def load_prices(path="prices.csv"):
+    return pd.read_csv(path, index_col="tick")[list(COLS)].to_numpy(float)
 
-
-def load_meta(path: str = "meta.csv") -> PublicMeta:
-    """Load asset metadata from CSV."""
+def load_meta(path="meta.csv"):
     df = pd.read_csv(path)
-    return PublicMeta(
-        sector_id=df["sector_id"].to_numpy(dtype=int),
-        spread_bps=df["spread_bps"].to_numpy(dtype=float),
-        borrow_bps_annual=df["borrow_bps_annual"].to_numpy(dtype=float),
-    )
+    return PublicMeta(df["sector_id"].to_numpy(int),
+                      df["spread_bps"].to_numpy(float),
+                      df["borrow_bps_annual"].to_numpy(float))
 
 
 class StrategyBase:
-    def fit(self, train_prices: np.ndarray, meta: PublicMeta, **kwargs) -> None:
-        pass
-
-    def get_weights(self, price_history: np.ndarray, meta: PublicMeta, day: int) -> np.ndarray:
-        raise NotImplementedError
+    def fit(self, train_prices, meta, **kw): pass
+    def get_weights(self, price_history, meta, day): raise NotImplementedError
 
 
-def _max_sharpe_weights(mu: np.ndarray, cov: np.ndarray, max_weight: float = 0.15) -> np.ndarray:
-    """Long-only maximum Sharpe portfolio.
+def _lw_cov(ret):
+    # sample cov sucks apparently
+    return LedoitWolf().fit(ret).covariance_ * 252
 
-    Only invests in assets with positive expected return. Each weight capped at
-    max_weight to limit concentration. Falls back to inverse-variance weighting
-    among positive-mu assets if optimization fails.
-    """
-    n = len(mu)
+def _tstat(mu_d, std_d, T):
+    return mu_d / (std_d / T**0.5)
+
+def _shrink(mu, ids, α):
+    # Bayesian shrink towards sector average
+    out = mu.copy()
+    for s in np.unique(ids):
+        m = ids == s
+        out[m] = (1 - α) * mu[m] + α * mu[m].mean()
+    return out
+
+def _sec_ret(ret, ids):
+    secs = np.unique(ids)
+    return np.column_stack([ret[:, ids == s].mean(1) for s in secs]), secs
+
+def _mvo(mu, cov, wmax=0.15):
     pos = mu > 0
-    if pos.sum() == 0:
-        return np.ones(n) / n
+    if not pos.any():
+        return np.ones(len(mu)) / len(mu)
 
     idx = np.where(pos)[0]
-    mu_pos = mu[idx]
-    cov_pos = cov[np.ix_(idx, idx)]
+    mu_p = mu[idx]
+    cov_p = cov[np.ix_(idx, idx)]
     k = len(idx)
 
-    # Max Sharpe via dual: min y^T Σ y  s.t. μ^T y = 1, y >= 0
-    # then w = y / sum(y)
-    x0 = np.ones(k) / (mu_pos @ np.ones(k))
-
-    result = minimize(
-        lambda y: float(y @ cov_pos @ y),
-        x0,
-        jac=lambda y: 2.0 * (cov_pos @ y),
+    res = minimize(
+        lambda y: float(y @ cov_p @ y),
+        np.ones(k) / mu_p.sum(),
+        jac=lambda y: 2 * cov_p @ y,
         method="SLSQP",
-        bounds=[(0.0, None)] * k,
-        constraints=[{"type": "eq", "fun": lambda y: mu_pos @ y - 1.0}],
+        bounds=[(0, None)] * k,
+        constraints=[{"type": "eq", "fun": lambda y: mu_p @ y - 1}],
         options={"maxiter": 500, "ftol": 1e-12},
     )
 
-    if not result.success or result.x.sum() < 1e-10:
-        raw = 1.0 / np.diag(cov_pos)  # fallback: inverse-variance
-    else:
-        raw = result.x
-
-    w_full = np.zeros(n)
-    w_full[idx] = raw / raw.sum()
-
-    w_full = np.minimum(w_full, max_weight)
-    s = w_full.sum()
-    return w_full / s if s > 1e-10 else np.ones(n) / n
+    raw = res.x if res.success and res.x.sum() > 1e-10 else 1 / np.diag(cov_p)
+    w = np.zeros(len(mu))
+    w[idx] = raw / raw.sum()
+    w = np.minimum(w, wmax)
+    return w / w.sum() if w.sum() > 1e-10 else np.ones(len(mu)) / len(mu)
 
 
 class MyStrategy(StrategyBase):
-    """Two-level hierarchical max Sharpe with spread-adjusted returns.
+    """Two-level hierarchical MVO, static weights.
 
-    Level 1 — sector allocation: runs max Sharpe across 5 equal-weighted sector
-    portfolios using Ledoit-Wolf covariance and a t-stat filter.
+    Level 1 — sector weights: MVO across K equal-weighted sector portfolios.
+    Level 2 — asset weights: MVO within each funded sector, spread-drag-adjusted.
 
-    Level 2 — intra-sector allocation: within each funded sector, runs max Sharpe
-    on its assets using spread-drag-adjusted expected returns so high-spread assets
-    are naturally down-weighted.
-
-    Weights are fixed after fit() — no rebalancing — so transaction costs are paid
-    only once at entry. Hyperparameters tuned via 3-fold time-series CV:
-        max_weight=0.08, t_thresh=1.5, shrink_alpha=0.40  →  mean Sharpe ≈ 1.21
+    Weights fixed after fit() — transaction costs paid once at entry only.
+    Hyperparameters tuned via 3-fold time-series CV → mean Sharpe ≈ 1.21.
     """
 
-    def __init__(
-        self,
-        max_weight: float = 0.08,
-        t_thresh: float = 1.5,
-        shrink_alpha: float = 0.40,
-    ):
-        self._equal_w = np.ones(N_ASSETS) / N_ASSETS
-        self._fixed_weights: np.ndarray | None = None
-        self._max_weight = max_weight
-        self._t_thresh = t_thresh
-        self._shrink_alpha = shrink_alpha
+    def __init__(self, wmax=0.08, thresh=1.5, α=0.40):
+        self._wmax = wmax
+        self._thresh = thresh
+        self._α = α
+        self._w = None
 
-    def fit(self, train_prices: np.ndarray, meta: PublicMeta, **kwargs) -> None:
-        daily_prices = train_prices[::TICKS_PER_DAY]
-        log_returns = np.diff(np.log(daily_prices), axis=0)  # (T-1) × N
-        T = log_returns.shape[0]
+    def fit(self, prices, meta, **kw):
+        ret = np.diff(np.log(prices[::TPD]), axis=0)  # (T × N) daily log-returns
+        T = ret.shape[0]
+        std = ret.std(0, ddof=1)
 
-        sectors = np.unique(meta.sector_id)
-        n_sectors = len(sectors)
+        # pipe weight per sector
+        sr, secs = _sec_ret(ret, meta.sector_id)
+        mu_s = sr.mean(0)
+        t_s = _tstat(mu_s, sr.std(0, ddof=1), T)
+        mu_sa = np.where(t_s > self._thresh, mu_s * 252, 0.0)
+        sw = _mvo(mu_sa, _lw_cov(sr), wmax=1.0)
 
-        # --- Level 1: sector allocation ---
-        sector_returns = np.zeros((T, n_sectors))
-        for i, s in enumerate(sectors):
-            mask = meta.sector_id == s
-            sector_returns[:, i] = log_returns[:, mask].mean(axis=1)
+        # inside the sector optimize mvo
+        cov = _lw_cov(ret)
+        mu_d = _shrink(ret.mean(0), meta.sector_id, self._α)
+        t_a = _tstat(mu_d, std, T)
+        drag = 0.5 * meta.spread_bps / 1e4  # costs are too much
+        mu_a = np.where(t_a > self._thresh, mu_d * 252 - drag, 0.0)
 
-        lw_s = LedoitWolf().fit(sector_returns)
-        cov_s = lw_s.covariance_ * 252
-        mu_s_daily = sector_returns.mean(axis=0)
-        std_s_daily = sector_returns.std(axis=0, ddof=1)
-        t_s = mu_s_daily / (std_s_daily / np.sqrt(T))
-        mu_s = np.where(t_s > self._t_thresh, mu_s_daily * 252, 0.0)
-
-        sector_weights = _max_sharpe_weights(mu_s, cov_s, max_weight=1.0)
-
-        # --- Level 2: intra-sector with spread-adjusted returns ---
-        lw_a = LedoitWolf().fit(log_returns)
-        cov_a = lw_a.covariance_ * 252
-        mu_a_daily = log_returns.mean(axis=0).copy()
-
-        if self._shrink_alpha > 0.0:
-            for s in sectors:
-                mask = meta.sector_id == s
-                sector_mean = mu_a_daily[mask].mean()
-                mu_a_daily[mask] = (
-                    (1 - self._shrink_alpha) * mu_a_daily[mask]
-                    + self._shrink_alpha * sector_mean
-                )
-
-        # Subtract one-time entry cost (linear component) amortised as annual drag
-        spread_drag = 0.5 * meta.spread_bps / 10_000
-        mu_a_annual = mu_a_daily * 252 - spread_drag
-
-        std_a_daily = log_returns.std(axis=0, ddof=1)
-        t_a = mu_a_daily / (std_a_daily / np.sqrt(T))
-        mu_a = np.where(t_a > self._t_thresh, mu_a_annual, 0.0)
-
-        final_weights = np.zeros(N_ASSETS)
-        for i, s in enumerate(sectors):
-            if sector_weights[i] < 1e-10:
+        w = np.zeros(N)
+        for i, s in enumerate(secs):
+            if sw[i] < 1e-10:
                 continue
             mask = meta.sector_id == s
-            asset_idx = np.where(mask)[0]
-            intra = _max_sharpe_weights(mu_a[mask], cov_a[np.ix_(mask, mask)], max_weight=1.0)
-            final_weights[asset_idx] = sector_weights[i] * intra
+            intra = _mvo(mu_a[mask], cov[np.ix_(mask, mask)], wmax=1.0)
+            w[mask] = sw[i] * intra
 
-        final_weights = np.minimum(final_weights, self._max_weight)
-        s = final_weights.sum()
-        self._fixed_weights = final_weights / s if s > 1e-10 else self._equal_w.copy()
+        w = np.minimum(w, self._wmax)
+        self._w = w / w.sum() if w.sum() > 1e-10 else np.ones(N) / N
 
-    def get_weights(self, price_history: np.ndarray, meta: PublicMeta, day: int) -> np.ndarray:
-        if self._fixed_weights is None:
-            return self._equal_w.copy()
-        return self._fixed_weights.copy()
+    def get_weights(self, prices, meta, day):
+        return (self._w if self._w is not None else np.ones(N) / N).copy()
 
 
-def create_strategy() -> StrategyBase:
-    """Entry point called by validate.py."""
+def create_strategy():
     return MyStrategy()
