@@ -115,6 +115,5 @@ class MyStrategy(StrategyBase):
     def get_weights(self, prices, meta, day):
         return (self._w if self._w is not None else np.ones(N) / N).copy()
 
-
 def create_strategy():
     return MyStrategy()
