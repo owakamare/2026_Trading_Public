@@ -4,7 +4,6 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 from scipy.optimize import minimize
-from sklearn.covariance import LedoitWolf
 
 N = 25
 TPD = 30
@@ -32,15 +31,14 @@ class StrategyBase:
     def get_weights(self, price_history, meta, day): raise NotImplementedError
 
 
-def _lw_cov(ret):
-    # sample cov sucks apparently
-    return LedoitWolf().fit(ret).covariance_ * 252
+def _cov(ret):
+    return np.cov(ret.T) * 252
 
 def _tstat(mu_d, std_d, T):
     return mu_d / (std_d / T**0.5)
 
 def _shrink(mu, ids, α):
-    # Bayesian shrink towards sector average
+    # Baye shrink towards sector average
     out = mu.copy()
     for s in np.unique(ids):
         m = ids == s
@@ -52,37 +50,36 @@ def _sec_ret(ret, ids):
     return np.column_stack([ret[:, ids == s].mean(1) for s in secs]), secs
 
 def _mvo(mu, cov, wmax=0.15):
+    n = len(mu)
     pos = mu > 0
     if not pos.any():
-        return np.ones(len(mu)) / len(mu)
+        return np.ones(n) / n
 
-    idx = np.where(pos)[0]
-    mu_p = mu[idx]
-    cov_p = cov[np.ix_(idx, idx)]
-    k = len(idx)
+    w0 = np.where(pos, 1.0 / pos.sum(), 0.0)
+
+    def neg_sharpe(w):
+        vol = np.sqrt(w @ cov @ w + 1e-10)
+        return -(mu @ w) / vol
 
     res = minimize(
-        lambda y: float(y @ cov_p @ y),
-        np.ones(k) / mu_p.sum(),
-        jac=lambda y: 2 * cov_p @ y,
+        neg_sharpe,
+        w0,
         method="SLSQP",
-        bounds=[(0, None)] * k,
-        constraints=[{"type": "eq", "fun": lambda y: mu_p @ y - 1}],
+        bounds=[(0, wmax)] * n,
+        constraints=[{"type": "eq", "fun": lambda w: w.sum() - 1}],
         options={"maxiter": 500, "ftol": 1e-12},
     )
 
-    raw = res.x if res.success and res.x.sum() > 1e-10 else 1 / np.diag(cov_p)
-    w = np.zeros(len(mu))
-    w[idx] = raw / raw.sum()
-    w = np.minimum(w, wmax)
-    return w / w.sum() if w.sum() > 1e-10 else np.ones(len(mu)) / len(mu)
+    w = res.x if res.success else w0
+    w = np.maximum(w, 0)
+    return w / w.sum() if w.sum() > 1e-10 else np.ones(n) / n
 
 
 class MyStrategy(StrategyBase):
-    def __init__(self, wmax=0.08, thresh=1.5, α=0.40):
+    def __init__(self, wmax=0.08, thresh=1.5, a=0.40):
         self._wmax = wmax
         self._thresh = thresh
-        self._α = α
+        self._a = a
         self._w = None
 
     def fit(self, prices, meta, **kw):
@@ -90,16 +87,16 @@ class MyStrategy(StrategyBase):
         T = ret.shape[0]
         std = ret.std(0, ddof=1)
 
-        # pipe weight per sector
+        # pipe weight per sector mvo
         sr, secs = _sec_ret(ret, meta.sector_id)
         mu_s = sr.mean(0)
         t_s = _tstat(mu_s, sr.std(0, ddof=1), T)
         mu_sa = np.where(t_s > self._thresh, mu_s * 252, 0.0)
-        sw = _mvo(mu_sa, _lw_cov(sr), wmax=1.0)
+        sw = _mvo(mu_sa, _cov(sr), wmax=1.0)
 
         # inside the sector optimize mvo
-        cov = _lw_cov(ret)
-        mu_d = _shrink(ret.mean(0), meta.sector_id, self._α)
+        cov = _cov(ret)
+        mu_d = _shrink(ret.mean(0), meta.sector_id, self._a)
         t_a = _tstat(mu_d, std, T)
         drag = 0.5 * meta.spread_bps / 1e4  # costs are too much
         mu_a = np.where(t_a > self._thresh, mu_d * 252 - drag, 0.0)
