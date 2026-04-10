@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-"""Portfolio optimisation — two-level hierarchical max Sharpe (static weights)."""
-
 from dataclasses import dataclass
 import numpy as np
 import pandas as pd
@@ -81,15 +79,6 @@ def _mvo(mu, cov, wmax=0.15):
 
 
 class MyStrategy(StrategyBase):
-    """Two-level hierarchical MVO, static weights.
-
-    Level 1 — sector weights: MVO across K equal-weighted sector portfolios.
-    Level 2 — asset weights: MVO within each funded sector, spread-drag-adjusted.
-
-    Weights fixed after fit() — transaction costs paid once at entry only.
-    Hyperparameters tuned via 3-fold time-series CV → mean Sharpe ≈ 1.21.
-    """
-
     def __init__(self, wmax=0.08, thresh=1.5, α=0.40):
         self._wmax = wmax
         self._thresh = thresh
