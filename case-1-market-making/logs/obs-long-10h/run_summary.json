@@ -1,0 +1,14 @@
+{
+  "actual_duration_seconds": 36000.25816965103,
+  "connected_session_count": 45,
+  "ended_utc": "2026-04-11T04:30:09+00:00",
+  "failed_connect_session_count": 140,
+  "host": "34.197.188.76:3333",
+  "interrupted": false,
+  "manifest_path": "/users/8/joh22439/home/personal/UChicago-Trading-Competiton/case-1-market-making/logs/obs-long-10h/run_manifest.jsonl",
+  "parent_log_dir": "/users/8/joh22439/home/personal/UChicago-Trading-Competiton/case-1-market-making/logs/obs-long-10h",
+  "requested_total_duration_seconds": 36000,
+  "session_count": 185,
+  "started_utc": "2026-04-10T18:30:09+00:00",
+  "total_events_lines": 7998608
+}
