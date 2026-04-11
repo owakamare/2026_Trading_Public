@@ -83,6 +83,9 @@ cargo run --manifest-path case-1-market-making/native-client-rs/Cargo.toml --rel
   --duration 900 \
   --min-arb-profit 2.0 \
   --max-arb-size 20 \
+  --post-legs-settle-seconds 0.35 \
+  --check-interval-seconds 0.05 \
+  --cooldown-after-arb-seconds 0.05 \
   --log-dir case-1-market-making/logs/etf-swap-arb-rust-$(date +%Y%m%d-%H%M%S)
 ```
 
@@ -90,7 +93,8 @@ It keeps the legacy strategy shape:
 
 - watches `A`, `B`, `C`, and `ETF`
 - uses the current 2026 exchange stream and swap interface
-- submits 4 entry legs, then waits for fill/position events (up to `--post-legs-settle-seconds`) to derive clean swap size from live inventory before submitting `toETF` / `fromETF`
+- submits 4 entry legs, then streams `toETF` / `fromETF` swaps every time fill/position events create newly clean inventory, up to `--post-legs-settle-seconds`
+- tracks pending swap requests so the same clean inventory is not double-submitted while waiting for exchange responses
 - writes `strategy.log`, `events.jsonl`, and `run_params.json` into the chosen log directory
 
 ## Known Gaps (Prototype Scope)

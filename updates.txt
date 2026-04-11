@@ -1,0 +1,58 @@
+Hi all,
+
+Our asset behavior on the exchange has been updated. These will be closer to what you can expect on the day of, so make sure you test your bots carefully!
+
+To help you write bots for R and C, we are revealing some of the parameters we use:
+
+y
+0
+=
+0.045
+,
+PE
+0
+=
+14.0
+,
+EPS
+0
+=
+2.00
+,
+D
+=
+7.5
+,
+B
+0
+/
+N
+=
+40
+,
+D
+=
+7.5
+,
+C
+=
+55.0
+,
+λ
+=
+0.65.
+y 
+0
+​
+ =0.045,PE 
+0
+​
+ =14.0,EPS 
+0
+​
+ =2.00,D=7.5,B 
+0
+​
+ /N=40,D=7.5,C=55.0,λ=0.65.
+
+These will be helpful as you try to trade the CPI releases. Also, we have news events and prediction market settlement occurring at non-predictable times; some teams that had hardcoded e.g. the EPS releases for A will need to fix their bot. Note that it is now possible for A to receive more than 2 EPS releases per day.

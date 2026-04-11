@@ -1,2 +1,8 @@
 __pycache__/
 *.py[cod]
+.venv/
+.ipynb_checkpoints/
+creds.md
+case-1-market-making/.env
+case-1-market-making/logs/*
+!case-1-market-making/logs/.gitkeep
