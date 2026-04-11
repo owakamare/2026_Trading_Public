@@ -12,6 +12,8 @@ if str(CASE1_DIR) not in sys.path:
 
 from backtest import BacktestConfig, load_event_tape, run_backtest
 from backtest.strategies import (
+    EtfLedABacktestAdapter,
+    EtfLedABacktestConfig,
     ParityErrKBacktestAdapter,
     ParityErrKBacktestConfig,
     RatesLedCBacktestAdapter,
@@ -73,6 +75,18 @@ PARAM_KEYS = {
     "max_b_spread",
     "max_option_spread",
     "news_cooldown_seconds",
+    # ETF-led A params
+    "lookback_seconds",
+    "a_beta_to_etf",
+    "entry_lag_threshold",
+    "exit_lag_threshold",
+    "lag_per_extra_unit",
+    "hold_seconds_per_lag_tick",
+    "hold_lag_cap",
+    "max_a_spread",
+    "max_etf_spread",
+    "max_a_age_seconds",
+    "max_etf_age_seconds",
 }
 
 
@@ -86,7 +100,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--strategy",
-        choices=["rates_news_micro", "rates_led_c", "parity_err_k1050"],
+        choices=["rates_news_micro", "rates_led_c", "parity_err_k1050", "etf_led_a"],
         default="rates_news_micro",
     )
 
@@ -147,6 +161,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--max-b-spread", type=int, default=8)
     parser.add_argument("--max-option-spread", type=int, default=8)
     parser.add_argument("--news-cooldown-seconds", type=float, default=2.0)
+
+    # ETF-led A strategy args
+    parser.add_argument("--lookback-seconds", type=float, default=1.0)
+    parser.add_argument("--a-beta-to-etf", type=float, default=0.334)
+    parser.add_argument("--entry-lag-threshold", type=float, default=3.0)
+    parser.add_argument("--exit-lag-threshold", type=float, default=1.0)
+    parser.add_argument("--lag-per-extra-unit", type=float, default=2.0)
+    parser.add_argument("--hold-seconds-per-lag-tick", type=float, default=0.15)
+    parser.add_argument("--max-a-spread", type=int, default=10)
+    parser.add_argument("--max-etf-spread", type=int, default=12)
+    parser.add_argument("--max-a-age-seconds", type=float, default=1.0)
+    parser.add_argument("--max-etf-age-seconds", type=float, default=1.0)
 
     parser.add_argument("--json-out", default=None, help="Optional output JSON path for full results.")
     parser.add_argument(
@@ -272,6 +298,31 @@ def build_strategy(args: argparse.Namespace):
             earnings_cooldown_seconds=args.earnings_cooldown_seconds,
         )
         return ParityErrKBacktestAdapter(cfg)
+    if args.strategy == "etf_led_a":
+        cfg = EtfLedABacktestConfig(
+            order_size=args.order_size,
+            max_position=getattr(args, "max_position", 10),
+            lookback_seconds=args.lookback_seconds,
+            a_beta_to_etf=args.a_beta_to_etf,
+            entry_lag_threshold=args.entry_lag_threshold,
+            exit_lag_threshold=args.exit_lag_threshold,
+            lag_per_extra_unit=args.lag_per_extra_unit,
+            min_hold_seconds=args.min_hold_seconds,
+            base_hold_seconds=args.base_hold_seconds,
+            hold_seconds_per_lag_tick=args.hold_seconds_per_lag_tick,
+            hold_lag_cap=getattr(args, "hold_lag_cap", 15.0),
+            max_hold_seconds=args.max_hold_seconds,
+            adverse_move_ticks=args.adverse_move_ticks,
+            take_profit_ticks=args.take_profit_ticks,
+            max_a_spread=args.max_a_spread,
+            max_etf_spread=args.max_etf_spread,
+            max_a_age_seconds=args.max_a_age_seconds,
+            max_etf_age_seconds=args.max_etf_age_seconds,
+            min_trade_cooldown_seconds=args.min_trade_cooldown_seconds,
+            earnings_cooldown_seconds=args.earnings_cooldown_seconds,
+            news_cooldown_seconds=args.news_cooldown_seconds,
+        )
+        return EtfLedABacktestAdapter(cfg)
     raise ValueError(f"Unsupported strategy: {args.strategy}")
 
 

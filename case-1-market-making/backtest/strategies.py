@@ -1193,3 +1193,703 @@ class RatesLedCBacktestAdapter:
                 metadata=meta,
             )
         ]
+
+
+@dataclass(slots=True)
+class EtfLedABacktestConfig:
+    """Config for ETF-led A strategy backtest adapter.
+
+    Alpha thesis: ETF price-discovers faster than A (small-cap stock).
+    ETF changes predict A changes with corr=+0.63 at 0.5s lag.
+    We compute an ETF-implied expected A change and trade when A lags behind.
+    """
+
+    order_size: int = 1
+    max_position: int = 10
+
+    # ETF-to-A signal parameters
+    lookback_seconds: float = 1.0          # how far back to measure ETF change
+    a_beta_to_etf: float = 0.334           # A ≈ 1/3 of ETF (regression: ETF_coef_A = 0.992)
+    entry_lag_threshold: float = 3.0        # min |lag| in ticks to enter
+    exit_lag_threshold: float = 1.0         # |lag| to exit (lag closed)
+    lag_per_extra_unit: float = 2.0         # extra |lag| ticks needed per additional unit
+
+    # Hold/exit parameters
+    min_hold_seconds: float = 0.30
+    base_hold_seconds: float = 1.0
+    hold_seconds_per_lag_tick: float = 0.15  # stronger lag → longer hold
+    hold_lag_cap: float = 15.0
+    max_hold_seconds: float = 3.0
+    adverse_move_ticks: float = 6.0
+    take_profit_ticks: float = 10.0
+
+    # Quality gates
+    max_a_spread: int = 10
+    max_etf_spread: int = 12
+    max_a_age_seconds: float = 1.0
+    max_etf_age_seconds: float = 1.0
+    min_trade_cooldown_seconds: float = 0.40
+
+    # Earnings / news cooldown
+    earnings_cooldown_seconds: float = 2.0
+    news_cooldown_seconds: float = 1.5
+
+
+class EtfLedABacktestAdapter:
+    """Backtest adapter for ETF-led A lead-lag strategy.
+
+    Signal:
+        etf_change = etf_mid_now - etf_mid_at(t - lookback)
+        predicted_a_change = a_beta_to_etf * etf_change
+        actual_a_change = a_mid_now - a_mid_at(t - lookback)
+        lag = predicted_a_change - actual_a_change
+
+    When lag > threshold → A should go UP (ETF already moved up, A hasn't caught up) → BUY A
+    When lag < -threshold → A should go DOWN → SELL A
+    """
+
+    SYMBOL_A = "A"
+    SYMBOL_ETF = "ETF"
+
+    def __init__(self, config: Optional[EtfLedABacktestConfig] = None) -> None:
+        self.config = config or EtfLedABacktestConfig()
+        # Rolling state: deque of (t, etf_mid, a_mid)
+        self.state_history: deque[tuple[float, float, float]] = deque(maxlen=5000)
+        self.suspend_until: float = float("-inf")
+        self._last_entry_at: float = float("-inf")
+
+        # Position tracking
+        self.entry_time: Optional[float] = None
+        self.entry_lag: Optional[float] = None
+        self.entry_a_mid: Optional[float] = None
+
+    def _append_state_sample(self, snapshot: MarketSnapshot) -> None:
+        etf_q = snapshot.quote(self.SYMBOL_ETF)
+        a_q = snapshot.quote(self.SYMBOL_A)
+        if etf_q.mid is None or a_q.mid is None:
+            return
+        now = snapshot.t
+        # Avoid duplicate timestamps
+        if self.state_history and now - self.state_history[-1][0] < 0.05:
+            self.state_history[-1] = (now, float(etf_q.mid), float(a_q.mid))
+        else:
+            self.state_history.append((now, float(etf_q.mid), float(a_q.mid)))
+
+    def _state_at_or_before(self, target_t: float) -> Optional[tuple[float, float, float]]:
+        """Scan backward for the sample at or before target_t."""
+        for sample in reversed(self.state_history):
+            if sample[0] <= target_t:
+                return sample
+        return None
+
+    def _current_signal(self, snapshot: MarketSnapshot) -> Optional[dict[str, float]]:
+        """Compute the ETF-led lag signal."""
+        now = snapshot.t
+        a_q = snapshot.quote(self.SYMBOL_A)
+        etf_q = snapshot.quote(self.SYMBOL_ETF)
+
+        if a_q.mid is None or etf_q.mid is None:
+            return None
+        if a_q.bid is None or a_q.ask is None:
+            return None
+
+        # Spread gate
+        a_spread = float(a_q.ask) - float(a_q.bid)
+        if a_spread > self.config.max_a_spread:
+            return None
+
+        if etf_q.bid is not None and etf_q.ask is not None:
+            etf_spread = float(etf_q.ask) - float(etf_q.bid)
+            if etf_spread > self.config.max_etf_spread:
+                return None
+
+        # Freshness gate
+        if a_q.age_seconds is not None and a_q.age_seconds > self.config.max_a_age_seconds:
+            return None
+        if etf_q.age_seconds is not None and etf_q.age_seconds > self.config.max_etf_age_seconds:
+            return None
+
+        # Get anchor state
+        anchor = self._state_at_or_before(now - self.config.lookback_seconds)
+        if anchor is None:
+            return None
+
+        _t0, etf0, a0 = anchor
+        etf_now = float(etf_q.mid)
+        a_now = float(a_q.mid)
+
+        etf_change = etf_now - etf0
+        a_change = a_now - a0
+        predicted_a_change = self.config.a_beta_to_etf * etf_change
+        lag = predicted_a_change - a_change
+
+        return {
+            "etf_change": etf_change,
+            "a_change": a_change,
+            "predicted_a_change": predicted_a_change,
+            "lag": lag,
+            "a_mid": a_now,
+            "etf_mid": etf_now,
+            "a_spread": a_spread,
+            "entry_mid_px": a_now,
+        }
+
+    def _target_position(self, signal: dict[str, float]) -> int:
+        """Compute target position from signal."""
+        lag = signal["lag"]
+        abs_lag = abs(lag)
+        if abs_lag < self.config.entry_lag_threshold:
+            return 0
+
+        units = 1
+        if self.config.max_position > 1 and self.config.lag_per_extra_unit > 0:
+            extra = abs_lag - self.config.entry_lag_threshold
+            units += int(max(0.0, extra) // self.config.lag_per_extra_unit)
+        units = min(self.config.max_position, units)
+
+        return units if lag > 0 else -units
+
+    def _hold_limit(self) -> float:
+        """Dynamic hold time: stronger lag entry → longer hold allowed."""
+        if self.entry_lag is None:
+            return self.config.max_hold_seconds
+        lag_for_sizing = min(abs(self.entry_lag), self.config.hold_lag_cap)
+        hold = self.config.base_hold_seconds + self.config.hold_seconds_per_lag_tick * lag_for_sizing
+        return float(clip(hold, self.config.min_hold_seconds, self.config.max_hold_seconds))
+
+    def on_news(self, news: NewsEvent) -> None:
+        now = news.t
+        payload = news.payload.get("news_release", news.payload)
+        if not isinstance(payload, dict):
+            return
+        kind = str(payload.get("kind", ""))
+        new_data = payload.get("new_data", {}) or {}
+        if not isinstance(new_data, dict):
+            return
+
+        if kind == "structured":
+            subtype = str(new_data.get("structured_subtype", ""))
+            if subtype == "earnings":
+                # Earnings directly affect A → suspend
+                sym = payload.get("symbol")
+                if sym in (self.SYMBOL_A, None):
+                    self.suspend_until = max(
+                        self.suspend_until, now + self.config.earnings_cooldown_seconds
+                    )
+            elif subtype == "cpi_print":
+                # CPI moves rates → ETF/A may diverge temporarily → short cooldown
+                self.suspend_until = max(
+                    self.suspend_until, now + self.config.news_cooldown_seconds
+                )
+        elif kind == "unstructured":
+            news_type = str(new_data.get("type", ""))
+            # Company news about A → suspend
+            if news_type == "News":
+                self.suspend_until = max(
+                    self.suspend_until, now + self.config.news_cooldown_seconds
+                )
+            elif news_type == "FedSpeak":
+                self.suspend_until = max(
+                    self.suspend_until, now + self.config.news_cooldown_seconds
+                )
+
+    def on_resolution(self, resolution: ResolutionEvent) -> None:
+        # Market resolution can cause temporary dislocations
+        self.suspend_until = max(self.suspend_until, resolution.t + 5.0)
+
+    def step(self, *, snapshot: MarketSnapshot, portfolio: Portfolio) -> list[OrderIntent]:
+        self._append_state_sample(snapshot)
+        now = snapshot.t
+        position = int(portfolio.qty(self.SYMBOL_A))
+        signal = self._current_signal(snapshot)
+
+        # Compute exit conditions for open position
+        if position != 0:
+            hold_time = None if self.entry_time is None else now - self.entry_time
+            hold_limit = self._hold_limit()
+
+            a_q = snapshot.quote(self.SYMBOL_A)
+            a_mid = float(a_q.mid) if a_q.mid is not None else None
+
+            # Post-entry move (using mid, not fill price)
+            post_entry_move = None
+            if a_mid is not None and self.entry_a_mid is not None:
+                if position > 0:
+                    post_entry_move = a_mid - self.entry_a_mid
+                else:
+                    post_entry_move = self.entry_a_mid - a_mid
+
+            should_exit = False
+            reason = ""
+            meta: dict[str, Any] = {
+                "position": position,
+                "hold_limit": hold_limit,
+            }
+            if hold_time is not None:
+                meta["hold_time"] = hold_time
+            if post_entry_move is not None:
+                meta["post_entry_move"] = post_entry_move
+            if self.entry_lag is not None:
+                meta["entry_lag"] = self.entry_lag
+
+            # 1. Lag closed: the predicted move has been realized
+            if signal is not None:
+                current_lag = signal["lag"]
+                meta["current_lag"] = current_lag
+                meta.update(signal)
+                if position > 0 and current_lag <= self.config.exit_lag_threshold:
+                    should_exit = True
+                    reason = f"lag_closed lag={current_lag:.2f}"
+                elif position < 0 and current_lag >= -self.config.exit_lag_threshold:
+                    should_exit = True
+                    reason = f"lag_closed lag={current_lag:.2f}"
+
+            # 2. Adverse stop
+            if (
+                not should_exit
+                and hold_time is not None
+                and hold_time >= self.config.min_hold_seconds
+                and post_entry_move is not None
+                and post_entry_move <= -self.config.adverse_move_ticks
+            ):
+                should_exit = True
+                reason = f"adverse_stop move={post_entry_move:.2f}"
+
+            # 3. Take profit
+            if (
+                not should_exit
+                and hold_time is not None
+                and hold_time >= self.config.min_hold_seconds
+                and post_entry_move is not None
+                and post_entry_move >= self.config.take_profit_ticks
+            ):
+                should_exit = True
+                reason = f"take_profit move={post_entry_move:.2f}"
+
+            # 4. Time stop
+            if not should_exit and hold_time is not None and hold_time >= hold_limit:
+                should_exit = True
+                reason = f"time_stop hold={hold_time:.2f} limit={hold_limit:.2f}"
+
+            if should_exit:
+                # Reset entry state
+                self.entry_time = None
+                self.entry_lag = None
+                self.entry_a_mid = None
+                return [
+                    OrderIntent(
+                        symbol=self.SYMBOL_A,
+                        side="sell" if position > 0 else "buy",
+                        qty=abs(position),
+                        purpose="exit",
+                        reason=reason,
+                        metadata=meta,
+                    )
+                ]
+
+            # Scale in if signal strengthens
+            if signal is not None and now >= self.suspend_until:
+                target = self._target_position(signal)
+                if target != 0 and target * position > 0 and abs(target) > abs(position):
+                    if now - self._last_entry_at >= self.config.min_trade_cooldown_seconds:
+                        add_qty = min(
+                            abs(target) - abs(position),
+                            max(1, self.config.order_size),
+                        )
+                        self._last_entry_at = now
+                        return [
+                            OrderIntent(
+                                symbol=self.SYMBOL_A,
+                                side="buy" if target > 0 else "sell",
+                                qty=add_qty,
+                                purpose="entry",
+                                reason="etf_lag_scale_in",
+                                metadata={**signal, "target_position": target},
+                            )
+                        ]
+
+            return []
+
+        # ── Flat: consider entry ──
+        if now < self.suspend_until:
+            return []
+        if signal is None:
+            return []
+        if now - self._last_entry_at < self.config.min_trade_cooldown_seconds:
+            return []
+
+        target = self._target_position(signal)
+        if target == 0:
+            return []
+
+        qty = min(abs(target), max(1, self.config.order_size))
+        side = "buy" if target > 0 else "sell"
+
+        # Record entry state
+        self.entry_time = now
+        self.entry_lag = signal["lag"]
+        self.entry_a_mid = signal["a_mid"]
+        self._last_entry_at = now
+
+        return [
+            OrderIntent(
+                symbol=self.SYMBOL_A,
+                side=side,
+                qty=qty,
+                purpose="entry",
+                reason="etf_lag",
+                metadata={**signal, "target_position": target},
+            )
+        ]
+
+
+@dataclass(slots=True)
+class RateFlowFadeBacktestConfig:
+    """Config for rate symbol flow fade strategy.
+
+    Alpha: Aggressive trade flow in rate symbols predicts reversal.
+    R_HIKE: flow-return corr = -0.39 at 2s horizon.
+    Large trades are 7-111x more informative than small trades.
+
+    Strategy: track rolling buy/sell volume in R_HIKE and R_CUT,
+    classify trades as buy/sell aggressor, assign extra weight to large
+    trades, and FADE the imbalance (sell when buying is heavy, buy when
+    selling is heavy).
+    """
+
+    order_size: int = 1
+    max_position: int = 5
+
+    # Which rate symbols to trade
+    symbols: tuple[str, ...] = ("R_HIKE", "R_CUT")
+
+    # Flow tracking
+    flow_window_seconds: float = 2.0        # rolling window for flow calculation
+    min_flow_volume: int = 40               # minimum total volume to generate signal
+    large_trade_multiplier: float = 2.0     # trades >= median*this are "large"
+    large_trade_weight: float = 3.0         # extra weight for large trades
+
+    # Entry signal
+    entry_imbalance_threshold: float = 0.4  # |imbalance| > this to enter
+    imbalance_per_extra_unit: float = 0.15  # extra |imbalance| per additional unit
+
+    # Hold/exit
+    min_hold_seconds: float = 0.5
+    base_hold_seconds: float = 2.0
+    max_hold_seconds: float = 10.0
+    adverse_move_ticks: float = 15.0
+    take_profit_ticks: float = 20.0
+
+    # Quality gates
+    max_spread: int = 14
+    max_age_seconds: float = 1.0
+    min_trade_cooldown_seconds: float = 1.0
+
+    # Cooldowns
+    news_cooldown_seconds: float = 3.0
+    earnings_cooldown_seconds: float = 5.0
+    resolution_cooldown_seconds: float = 60.0
+
+
+class RateFlowFadeBacktestAdapter:
+    """Backtest adapter for rate symbol flow fade strategy.
+
+    Signal:
+        For each rate symbol, track rolling buy/sell volume.
+        Buy volume = trade qty when trade price >= last mid (buyer aggressor).
+        Sell volume = trade qty when trade price < last mid (seller aggressor).
+        Large trades (qty >= median * large_trade_multiplier) get extra weight.
+
+        imbalance = (weighted_buy - weighted_sell) / (weighted_buy + weighted_sell)
+
+        imbalance > threshold → FADE → SELL (expect reversion down)
+        imbalance < -threshold → FADE → BUY (expect reversion up)
+    """
+
+    def __init__(self, config: Optional[RateFlowFadeBacktestConfig] = None) -> None:
+        self.config = config or RateFlowFadeBacktestConfig()
+
+        # Per-symbol rolling trade buffer: deque of (t, qty, is_buy, is_large)
+        self.trade_buf: dict[str, deque[tuple[float, int, bool, bool]]] = {
+            s: deque(maxlen=10000) for s in self.config.symbols
+        }
+
+        # Per-symbol last known mid (for aggressor classification)
+        self.last_mid: dict[str, Optional[float]] = {s: None for s in self.config.symbols}
+
+        # Per-symbol rolling median trade size
+        self.recent_sizes: dict[str, deque[int]] = {
+            s: deque(maxlen=500) for s in self.config.symbols
+        }
+
+        # Position tracking per symbol
+        self.entry_time: dict[str, Optional[float]] = {s: None for s in self.config.symbols}
+        self.entry_mid: dict[str, Optional[float]] = {s: None for s in self.config.symbols}
+        self.entry_imbalance: dict[str, Optional[float]] = {s: None for s in self.config.symbols}
+        self._last_entry_at: dict[str, float] = {s: float("-inf") for s in self.config.symbols}
+
+        self.suspend_until: float = float("-inf")
+        self.market_resolved_at: float = float("-inf")
+
+    def _prune_stale_trades(self, symbol: str, now: float) -> None:
+        """Remove trades outside the flow window."""
+        buf = self.trade_buf[symbol]
+        cutoff = now - self.config.flow_window_seconds
+        while buf and buf[0][0] < cutoff:
+            buf.popleft()
+
+    def _median_size(self, symbol: str) -> float:
+        """Compute median trade size for large-trade classification."""
+        sizes = self.recent_sizes[symbol]
+        if not sizes:
+            return 40.0  # default
+        s = sorted(sizes)
+        return float(s[len(s) // 2])
+
+    def _compute_imbalance(self, symbol: str, now: float) -> Optional[dict[str, float]]:
+        """Compute weighted flow imbalance for a symbol."""
+        self._prune_stale_trades(symbol, now)
+        buf = self.trade_buf[symbol]
+        if not buf:
+            return None
+
+        weighted_buy = 0.0
+        weighted_sell = 0.0
+        raw_buy = 0
+        raw_sell = 0
+        n_large_buy = 0
+        n_large_sell = 0
+
+        for _t, qty, is_buy, is_large in buf:
+            weight = float(qty)
+            if is_large:
+                weight *= self.config.large_trade_weight
+            if is_buy:
+                weighted_buy += weight
+                raw_buy += qty
+                if is_large:
+                    n_large_buy += 1
+            else:
+                weighted_sell += weight
+                raw_sell += qty
+                if is_large:
+                    n_large_sell += 1
+
+        total = weighted_buy + weighted_sell
+        raw_total = raw_buy + raw_sell
+
+        if raw_total < self.config.min_flow_volume:
+            return None
+
+        imbalance = (weighted_buy - weighted_sell) / total if total > 0 else 0
+
+        return {
+            "imbalance": imbalance,
+            "weighted_buy": weighted_buy,
+            "weighted_sell": weighted_sell,
+            "raw_buy": float(raw_buy),
+            "raw_sell": float(raw_sell),
+            "raw_total": float(raw_total),
+            "n_trades": float(len(buf)),
+            "n_large_buy": float(n_large_buy),
+            "n_large_sell": float(n_large_sell),
+        }
+
+    def _target_position(self, imbalance: float) -> int:
+        """Compute target position from imbalance. FADE: positive imbalance → sell."""
+        abs_imb = abs(imbalance)
+        if abs_imb < self.config.entry_imbalance_threshold:
+            return 0
+
+        units = 1
+        if self.config.max_position > 1 and self.config.imbalance_per_extra_unit > 0:
+            extra = abs_imb - self.config.entry_imbalance_threshold
+            units += int(max(0.0, extra) // self.config.imbalance_per_extra_unit)
+        units = min(self.config.max_position, units)
+
+        # FADE: positive imbalance (buy pressure) → SELL, expect reversion
+        return -units if imbalance > 0 else units
+
+    def on_trade(self, trade) -> None:
+        """Process a trade event and add to flow buffer."""
+        symbol = trade.symbol
+        if symbol not in self.trade_buf:
+            return
+
+        mid = self.last_mid.get(symbol)
+        if mid is None:
+            return
+
+        is_buy = trade.price >= mid
+        median = self._median_size(symbol)
+        is_large = trade.qty >= median * self.config.large_trade_multiplier
+
+        self.trade_buf[symbol].append((trade.t, trade.qty, is_buy, is_large))
+        self.recent_sizes[symbol].append(trade.qty)
+
+    def on_news(self, news: NewsEvent) -> None:
+        now = news.t
+        payload = news.payload.get("news_release", news.payload)
+        if not isinstance(payload, dict):
+            return
+        kind = str(payload.get("kind", ""))
+        new_data = payload.get("new_data", {}) or {}
+        if not isinstance(new_data, dict):
+            return
+
+        if kind == "structured":
+            subtype = str(new_data.get("structured_subtype", ""))
+            if subtype == "earnings":
+                self.suspend_until = max(self.suspend_until, now + self.config.earnings_cooldown_seconds)
+            elif subtype == "cpi_print":
+                self.suspend_until = max(self.suspend_until, now + self.config.news_cooldown_seconds)
+        elif kind == "unstructured":
+            self.suspend_until = max(self.suspend_until, now + self.config.news_cooldown_seconds)
+
+    def on_resolution(self, resolution: ResolutionEvent) -> None:
+        self.market_resolved_at = resolution.t
+        self.suspend_until = max(self.suspend_until, resolution.t + self.config.resolution_cooldown_seconds)
+
+    def step(self, *, snapshot: MarketSnapshot, portfolio: Portfolio) -> list[OrderIntent]:
+        now = snapshot.t
+
+        # Update last known mids
+        for sym in self.config.symbols:
+            q = snapshot.quote(sym)
+            if q.mid is not None:
+                self.last_mid[sym] = float(q.mid)
+
+        intents: list[OrderIntent] = []
+
+        for sym in self.config.symbols:
+            position = int(portfolio.qty(sym))
+            q = snapshot.quote(sym)
+
+            # ── Check exits for open positions ──
+            if position != 0:
+                entry_t = self.entry_time[sym]
+                hold_time = (now - entry_t) if entry_t is not None else 0
+                mid = float(q.mid) if q.mid is not None else None
+
+                post_entry_move = None
+                if mid is not None and self.entry_mid[sym] is not None:
+                    if position > 0:
+                        post_entry_move = mid - float(self.entry_mid[sym])
+                    else:
+                        post_entry_move = float(self.entry_mid[sym]) - mid
+
+                should_exit = False
+                reason = ""
+                meta: dict[str, Any] = {
+                    "position": position,
+                    "symbol": sym,
+                }
+                if hold_time is not None:
+                    meta["hold_time"] = hold_time
+                if post_entry_move is not None:
+                    meta["post_entry_move"] = post_entry_move
+                if self.entry_imbalance[sym] is not None:
+                    meta["entry_imbalance"] = self.entry_imbalance[sym]
+
+                # Check current imbalance for signal reversal exit
+                flow = self._compute_imbalance(sym, now)
+                if flow is not None:
+                    meta["current_imbalance"] = flow["imbalance"]
+                    # Exit if imbalance has flipped direction
+                    if position > 0 and flow["imbalance"] > self.config.entry_imbalance_threshold * 0.5:
+                        should_exit = True
+                        reason = f"imbalance_flip imb={flow['imbalance']:.2f}"
+                    elif position < 0 and flow["imbalance"] < -self.config.entry_imbalance_threshold * 0.5:
+                        should_exit = True
+                        reason = f"imbalance_flip imb={flow['imbalance']:.2f}"
+
+                # Adverse stop
+                if (
+                    not should_exit
+                    and hold_time >= self.config.min_hold_seconds
+                    and post_entry_move is not None
+                    and post_entry_move <= -self.config.adverse_move_ticks
+                ):
+                    should_exit = True
+                    reason = f"adverse_stop move={post_entry_move:.1f}"
+
+                # Take profit
+                if (
+                    not should_exit
+                    and hold_time >= self.config.min_hold_seconds
+                    and post_entry_move is not None
+                    and post_entry_move >= self.config.take_profit_ticks
+                ):
+                    should_exit = True
+                    reason = f"take_profit move={post_entry_move:.1f}"
+
+                # Time stop
+                if not should_exit and hold_time >= self.config.max_hold_seconds:
+                    should_exit = True
+                    reason = f"time_stop hold={hold_time:.1f}"
+
+                # Resolution stop
+                if not should_exit and self.market_resolved_at > float("-inf"):
+                    should_exit = True
+                    reason = "market_resolved"
+
+                if should_exit:
+                    self.entry_time[sym] = None
+                    self.entry_mid[sym] = None
+                    self.entry_imbalance[sym] = None
+                    intents.append(OrderIntent(
+                        symbol=sym,
+                        side="sell" if position > 0 else "buy",
+                        qty=abs(position),
+                        purpose="exit",
+                        reason=reason,
+                        metadata=meta,
+                    ))
+                continue
+
+            # ── Flat: consider entry ──
+            if now < self.suspend_until:
+                continue
+            if now - self._last_entry_at[sym] < self.config.min_trade_cooldown_seconds:
+                continue
+
+            # Quality gates
+            if q.mid is None or q.bid is None or q.ask is None:
+                continue
+            spread = float(q.ask) - float(q.bid)
+            if spread > self.config.max_spread:
+                continue
+            if q.age_seconds is not None and q.age_seconds > self.config.max_age_seconds:
+                continue
+
+            flow = self._compute_imbalance(sym, now)
+            if flow is None:
+                continue
+
+            target = self._target_position(flow["imbalance"])
+            if target == 0:
+                continue
+
+            qty = min(abs(target), max(1, self.config.order_size))
+            side = "buy" if target > 0 else "sell"
+
+            self.entry_time[sym] = now
+            self.entry_mid[sym] = float(q.mid)
+            self.entry_imbalance[sym] = flow["imbalance"]
+            self._last_entry_at[sym] = now
+
+            intents.append(OrderIntent(
+                symbol=sym,
+                side=side,
+                qty=qty,
+                purpose="entry",
+                reason="flow_fade",
+                metadata={
+                    **flow,
+                    "symbol": sym,
+                    "target_position": target,
+                    "entry_mid_px": float(q.mid),
+                },
+            ))
+
+        return intents

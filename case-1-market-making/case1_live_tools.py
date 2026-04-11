@@ -346,6 +346,31 @@ class LiveNotebookSession:
         return self.client.snapshot()
 
 
+    def flatten_all(self) -> dict[str, Any]:
+        """Cancels all open orders and submits market orders to flatten all inventory."""
+        canceled = self.cancel_all()
+        time.sleep(0.5)  # Wait for cancels to free up position caps
+        
+        snap = self.snapshot()
+        positions = snap.get("positions", {})
+        
+        orders_placed = {}
+        for symbol, qty in positions.items():
+            if symbol == "cash" or qty == 0:
+                continue
+                
+            side = "sell" if qty > 0 else "buy"
+            abs_qty = int(abs(qty))
+            
+            try:
+                order_id = self.place_market(symbol=symbol, qty=abs_qty, side=side)
+                orders_placed[symbol] = order_id
+            except Exception as e:
+                pass
+                
+        return {"canceled": canceled, "flatten_orders": orders_placed}
+
+
 def format_status(snapshot: dict[str, Any]) -> str:
     lines = []
     lines.append(f"Wall time: {snapshot['wall_time']}")
@@ -400,3 +425,54 @@ async def live_status(session: LiveNotebookSession, interval: float = 1.0) -> No
         display(Markdown("## UTC Case 1 Live Status"))
         print(format_status(session.snapshot()))
         await asyncio.sleep(interval)
+
+
+if __name__ == "__main__":
+    import argparse
+    import sys
+
+    parser = argparse.ArgumentParser(description="Kill switch: Cancel all open orders and flatten all inventory.")
+    parser.add_argument("--env", type=str, default=".env", help="Path to .env file")
+    try:
+        args = parser.parse_args()
+    except Exception:
+        sys.exit(1)
+
+    env = load_env_file(args.env)
+    host = env.get("UTC_HOST")
+    username = env.get("UTC_USERNAME")
+    password = env.get("UTC_PASSWORD")
+
+    if not all([host, username, password]):
+        print("Missing credentials in .env. Ensure UCTC_HOST, UCTC_USERNAME, UCTC_PASSWORD are set.")
+        sys.exit(1)
+
+    print(f"Connecting to {host} as {username}...")
+    ts = time.strftime("%Y%m%d-%H%M%S")
+    session = LiveNotebookSession(host, username, password, log_dir=Path(f"logs/kill-{ts}"))
+
+    if not session.start():
+        print("Failed to authenticate with the exchange.")
+        sys.exit(1)
+
+    print("Connected. Flattening all positions and canceling orders...")
+    res = session.flatten_all()
+    print(f"Canceled orders: {res['canceled']}")
+    print(f"Market orders placed to flatten: {res['flatten_orders']}")
+
+    if res['flatten_orders']:
+        print("Sleeping 2 seconds for fills...")
+        time.sleep(2.0)
+        
+    print("\nFinal Positions:")
+    snap_final = session.snapshot()
+    active_pos = {k: v for k, v in snap_final.get("positions", {}).items() if k != "cash" and v != 0}
+    if active_pos:
+        for sym, q in active_pos.items():
+            print(f"  {sym}: {q}")
+    else:
+        print("  All flat.")
+        
+    print("\nKill protocol complete.")
+    sys.exit(0)
+

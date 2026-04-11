@@ -64,10 +64,19 @@ class ResolutionEvent:
 
 
 @dataclass(slots=True)
+class TradeEvent:
+    t: float
+    symbol: str
+    price: float
+    qty: int
+
+
+@dataclass(slots=True)
 class EventTape:
     books: dict[str, TopOfBookSeries]
     news: list[NewsEvent]
     resolutions: list[ResolutionEvent]
+    trades: list[TradeEvent]
     first_t: float
     last_t: float
 
@@ -76,13 +85,17 @@ def load_event_tape(path: Path) -> EventTape:
     books: dict[str, TopOfBookSeries] = {}
     news: list[NewsEvent] = []
     resolutions: list[ResolutionEvent] = []
+    trades: list[TradeEvent] = []
     first_t: Optional[float] = None
     last_t: Optional[float] = None
 
     with path.open(encoding="utf-8") as fh:
         for line in fh:
             rec = json.loads(line)
-            t = parse_wall_time(rec["wall_time"])
+            wt = rec.get("wall_time")
+            if not wt:
+                continue
+            t = parse_wall_time(wt)
             first_t = t if first_t is None else min(first_t, t)
             last_t = t if last_t is None else max(last_t, t)
 
@@ -99,6 +112,12 @@ def load_event_tape(path: Path) -> EventTape:
                 mid = float(mid_raw) if isinstance(mid_raw, (int, float)) else None
                 series = books.setdefault(symbol, TopOfBookSeries())
                 series.append(t=t, bid=bid, ask=ask, mid=mid)
+            elif evt == "trade":
+                symbol = rec.get("symbol")
+                price = rec.get("price")
+                qty = rec.get("qty")
+                if isinstance(symbol, str) and isinstance(price, (int, float)) and isinstance(qty, (int, float)):
+                    trades.append(TradeEvent(t=t, symbol=str(symbol), price=float(price), qty=int(qty)))
             elif evt == "news":
                 news.append(NewsEvent(t=t, payload=rec))
             elif evt == "market_resolved":
@@ -108,7 +127,8 @@ def load_event_tape(path: Path) -> EventTape:
         raise ValueError(f"No events in file: {path}")
     news.sort(key=lambda x: x.t)
     resolutions.sort(key=lambda x: x.t)
-    return EventTape(books=books, news=news, resolutions=resolutions, first_t=first_t, last_t=last_t)
+    trades.sort(key=lambda x: x.t)
+    return EventTape(books=books, news=news, resolutions=resolutions, trades=trades, first_t=first_t, last_t=last_t)
 
 
 def build_grid(start_t: float, end_t: float, step_seconds: float) -> list[float]:
@@ -420,6 +440,8 @@ def run_backtest(
     equity_curve: list[tuple[float, float]] = []
     news_idx = 0
     resolution_idx = 0
+    trade_idx = 0
+    has_on_trade = hasattr(strategy, "on_trade")
     grid = build_grid(tape.first_t, tape.last_t, config.grid_seconds)
 
     for t in grid:
@@ -429,6 +451,10 @@ def run_backtest(
         while resolution_idx < len(tape.resolutions) and tape.resolutions[resolution_idx].t <= t:
             strategy.on_resolution(tape.resolutions[resolution_idx])
             resolution_idx += 1
+        if has_on_trade:
+            while trade_idx < len(tape.trades) and tape.trades[trade_idx].t <= t:
+                strategy.on_trade(tape.trades[trade_idx])
+                trade_idx += 1
 
         snapshot = snapshot_at(tape, t)
         intents: list[OrderIntent] = strategy.step(snapshot=snapshot, portfolio=portfolio)

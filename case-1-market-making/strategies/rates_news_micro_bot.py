@@ -25,6 +25,7 @@ from case1_action_engine import (
 )
 from case1_logging import configure_strategy_logging, write_run_metadata
 from case1_live_tools import NotebookXChangeClient, load_env_file
+from case1_risk import clamp_requested_limit, find_repo_risk_file, load_risk_limits
 
 
 LOG = logging.getLogger("rates_news_micro")
@@ -410,6 +411,7 @@ class RatesNewsMicroBot(NotebookXChangeClient):
                 kind=ActionType.EXIT,
                 symbol=symbol,
                 reason=f"{reason}_reduce",
+                qty=abs(current) - abs(target),
                 metadata=dict(metadata),
             )
         return StrategyAction(
@@ -803,8 +805,23 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--duration", type=float, default=0.0, help="0 means run until Ctrl+C")
     parser.add_argument("--dry-run", action="store_true")
 
-    parser.add_argument("--order-size", type=int, default=1)
-    parser.add_argument("--max-units", type=int, default=1)
+    parser.add_argument(
+        "--order-size",
+        type=int,
+        default=None,
+        help="Per-order execution clip; if omitted, auto-derived from risk.yaml and clamped to hard limits.",
+    )
+    parser.add_argument(
+        "--max-units",
+        type=int,
+        default=None,
+        help="Max paired units; if omitted, auto-derived from risk.yaml and clamped to hard limits.",
+    )
+    parser.add_argument(
+        "--risk-path",
+        default=None,
+        help="Optional risk.yaml path for hard-limit-aware sizing defaults (auto-discovered when omitted).",
+    )
     parser.add_argument("--force-market-orders", action="store_true")
 
     parser.add_argument("--signal-window-seconds", type=float, default=2.0)
@@ -877,6 +894,70 @@ def _coalesce_default_float(value: float, default_value: float, env_key: str) ->
         return value
 
 
+def _resolve_order_and_unit_limits(args: argparse.Namespace) -> tuple[int, int, Optional[str], str]:
+    requested_order_size = args.order_size
+    requested_max_units = args.max_units
+
+    fallback_order_size = max(1, int(requested_order_size if requested_order_size is not None else 1))
+    fallback_max_units = max(1, int(requested_max_units if requested_max_units is not None else 1))
+
+    try:
+        risk_path = Path(args.risk_path).expanduser().resolve() if args.risk_path else find_repo_risk_file()
+        risk_limits = load_risk_limits(risk_path)
+    except Exception as exc:
+        LOG.warning(
+            "Unable to load risk limits (%s); falling back to order_size=%s max_units=%s",
+            exc,
+            fallback_order_size,
+            fallback_max_units,
+        )
+        return fallback_order_size, fallback_max_units, None, "fallback_no_risk"
+
+    required_symbols = (RatesNewsMicroBot.SYMBOL_HIKE, RatesNewsMicroBot.SYMBOL_CUT)
+    missing = [s for s in required_symbols if s not in risk_limits]
+    if missing:
+        LOG.warning(
+            "risk file %s missing symbols=%s; falling back to order_size=%s max_units=%s",
+            risk_path,
+            missing,
+            fallback_order_size,
+            fallback_max_units,
+        )
+        return fallback_order_size, fallback_max_units, str(risk_path), "fallback_missing_symbols"
+
+    hard_order_size = min(risk_limits[s].max_order_size for s in required_symbols)
+    hard_max_units = min(risk_limits[s].max_absolute_position for s in required_symbols)
+
+    if hard_order_size <= 0 or hard_max_units <= 0:
+        LOG.warning(
+            "Non-positive hard limits from %s (order=%s units=%s); falling back to order_size=%s max_units=%s",
+            risk_path,
+            hard_order_size,
+            hard_max_units,
+            fallback_order_size,
+            fallback_max_units,
+        )
+        return fallback_order_size, fallback_max_units, str(risk_path), "fallback_invalid_hard_limits"
+
+    requested_order_size = int(requested_order_size) if requested_order_size is not None else min(10, hard_order_size)
+    requested_max_units = int(requested_max_units) if requested_max_units is not None else min(40, hard_max_units)
+
+    resolved_order_size = max(1, clamp_requested_limit(requested_order_size, hard_order_size))
+    resolved_max_units = max(1, clamp_requested_limit(requested_max_units, hard_max_units))
+
+    LOG.info(
+        "Resolved sizing via risk file=%s requested(order=%s,units=%s) hard(order=%s,units=%s) -> resolved(order=%s,units=%s)",
+        risk_path,
+        requested_order_size,
+        requested_max_units,
+        hard_order_size,
+        hard_max_units,
+        resolved_order_size,
+        resolved_max_units,
+    )
+    return resolved_order_size, resolved_max_units, str(risk_path), "risk_clamped"
+
+
 def main() -> None:
     args = parse_args()
     load_env_file(args.env_file)
@@ -892,6 +973,13 @@ def main() -> None:
         LOG.warning(
             "--resolution-flatten is deprecated and has no effect; market resolution no longer forces flatten/cancel behavior."
         )
+    args.order_size_requested = args.order_size
+    args.max_units_requested = args.max_units
+    resolved_order_size, resolved_max_units, resolved_risk_path, risk_source = _resolve_order_and_unit_limits(args)
+    args.order_size = resolved_order_size
+    args.max_units = resolved_max_units
+    args.risk_path_resolved = resolved_risk_path
+    args.risk_limits_source = risk_source
     configure_strategy_logging(Path(args.log_dir), logger=LOG)
     write_run_metadata(Path(args.log_dir), args=vars(args), logger=LOG)
     asyncio.run(run_bot(args))

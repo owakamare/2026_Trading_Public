@@ -68,6 +68,10 @@ class SingleSymbolTakerExecutor:
         self._pending_submit: bool = False
         self._cancel_requested_order_id: Optional[str] = None
         self._no_such_order_cancel_logged: set[str] = set()
+        self._escalate_next_entry_market: bool = False
+        self._escalate_next_exit_market: bool = False
+        self._escalate_after_cancel_order_id: Optional[str] = None
+        self._escalate_after_cancel_purpose: Optional[str] = None
 
         self._decision_lock = asyncio.Lock()
         self._known_orders: dict[str, dict[str, Any]] = {}
@@ -164,23 +168,44 @@ class SingleSymbolTakerExecutor:
         if qty <= 0:
             return
 
-        px = None if self.config.force_market_orders else self._marketable_price(side)
-        if px is None and not self.config.force_market_orders:
+        order_style = self._resolve_order_style(action, purpose="entry")
+        px = self._price_for_style(side, order_style)
+        if order_style != "market" and px is None:
             return
-        await self._submit_order(side=side, qty=qty, px=px, purpose="entry", action=action)
+        await self._submit_order(
+            side=side,
+            qty=qty,
+            px=px,
+            purpose="entry",
+            action=action,
+            order_style=order_style,
+        )
 
     async def _submit_exit(self, action: StrategyAction, now: float) -> None:
         position = self.current_position
         if position == 0:
             return
         side = Side.SELL if position > 0 else Side.BUY
-        qty = abs(position) if self.config.flatten_full_exit else min(abs(position), self.config.order_size)
+        if action.qty is not None:
+            qty = min(int(action.qty), abs(position))
+        elif self.config.flatten_full_exit:
+            qty = abs(position)
+        else:
+            qty = min(abs(position), self.config.order_size)
         if qty <= 0:
             return
-        px = None if self.config.force_market_orders else self._marketable_price(side)
-        if px is None and not self.config.force_market_orders:
+        order_style = self._resolve_order_style(action, purpose="exit")
+        px = self._price_for_style(side, order_style)
+        if order_style != "market" and px is None:
             return
-        await self._submit_order(side=side, qty=qty, px=px, purpose="exit", action=action)
+        await self._submit_order(
+            side=side,
+            qty=qty,
+            px=px,
+            purpose="exit",
+            action=action,
+            order_style=order_style,
+        )
 
     def _marketable_price(self, side: Side) -> Optional[int]:
         tob = self.client._top_of_book(self.symbol)
@@ -188,12 +213,56 @@ class SingleSymbolTakerExecutor:
             return tob.get("best_ask_px")
         return tob.get("best_bid_px")
 
-    async def _submit_order(self, *, side: Side, qty: int, px: Optional[int], purpose: str, action: StrategyAction) -> Optional[str]:
+    def _passive_price(self, side: Side) -> Optional[int]:
+        tob = self.client._top_of_book(self.symbol)
+        if side == Side.BUY:
+            return tob.get("best_bid_px")
+        return tob.get("best_ask_px")
+
+    def _price_for_style(self, side: Side, order_style: str) -> Optional[int]:
+        if order_style == "market":
+            return None
+        if order_style == "marketable_limit":
+            return self._marketable_price(side)
+        if order_style == "passive_limit":
+            return self._passive_price(side)
+        raise ValueError(f"Unknown order_style={order_style}")
+
+    def _resolve_order_style(self, action: StrategyAction, *, purpose: str) -> str:
+        metadata = action.metadata if isinstance(action.metadata, dict) else {}
+
+        if purpose == "entry" and self._escalate_next_entry_market:
+            self._escalate_next_entry_market = False
+            return "market"
+        if purpose == "exit" and self._escalate_next_exit_market:
+            self._escalate_next_exit_market = False
+            return "market"
+
+        override = metadata.get("execution_order_style")
+        if isinstance(override, str):
+            override = override.strip().lower()
+            if override in {"market", "marketable_limit", "passive_limit"}:
+                return override
+
+        if self.config.force_market_orders:
+            return "market"
+        return "marketable_limit"
+
+    async def _submit_order(
+        self,
+        *,
+        side: Side,
+        qty: int,
+        px: Optional[int],
+        purpose: str,
+        action: StrategyAction,
+        order_style: str,
+    ) -> Optional[str]:
         side_name = "buy" if side == Side.BUY else "sell"
         metadata = dict(action.metadata)
         if purpose == "entry":
             metadata.setdefault("entry_mid_px", self.client._top_of_book(self.symbol).get("mid_px"))
-        metadata.setdefault("order_style", "market" if px is None else "marketable_limit")
+        metadata["order_style"] = order_style
         self._pending_submit = True
         order_id: Optional[str] = None
         try:
@@ -269,8 +338,15 @@ class SingleSymbolTakerExecutor:
     async def _manage_stale_order(self, now: float) -> None:
         if self.active_order_id is None:
             return
-        if now - self.active_order_sent_at < self.config.stale_order_seconds:
+        stale_after = self.config.stale_order_seconds
+        override = self.active_order_metadata.get("stale_after_seconds")
+        if isinstance(override, (int, float)) and override > 0:
+            stale_after = float(override)
+        if now - self.active_order_sent_at < stale_after:
             return
+        if bool(self.active_order_metadata.get("stale_escalate_to_market")):
+            self._escalate_after_cancel_order_id = self.active_order_id
+            self._escalate_after_cancel_purpose = self.active_order_purpose
         await self.cancel_active_order()
 
     async def cancel_active_order(self) -> None:
@@ -294,6 +370,9 @@ class SingleSymbolTakerExecutor:
             await self.client.cancel_all_open_orders()
 
     def on_fill(self, order_id: str, qty: int, price: int) -> None:
+        if order_id == self._escalate_after_cancel_order_id:
+            self._escalate_after_cancel_order_id = None
+            self._escalate_after_cancel_purpose = None
         order_context = self._known_orders.get(order_id, {})
         purpose = order_context.get("purpose", "unknown")
         reason = order_context.get("reason", "")
@@ -423,6 +502,14 @@ class SingleSymbolTakerExecutor:
         )
 
     def on_cancel_response(self, order_id: str, success: bool, error: Optional[str]) -> None:
+        if order_id == self._escalate_after_cancel_order_id:
+            if success:
+                if self._escalate_after_cancel_purpose == "entry":
+                    self._escalate_next_entry_market = True
+                elif self._escalate_after_cancel_purpose == "exit":
+                    self._escalate_next_exit_market = True
+            self._escalate_after_cancel_order_id = None
+            self._escalate_after_cancel_purpose = None
         if order_id == self._cancel_requested_order_id:
             self._cancel_requested_order_id = None
         if order_id == self.active_order_id:

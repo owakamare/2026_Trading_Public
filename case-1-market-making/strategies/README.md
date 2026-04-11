@@ -102,3 +102,11 @@ python strategies/<file>.py \
 3. Confirm cancel/fill loops are stable (no repeated orphan spam).
 4. Run 5–15 minute live test at minimum size.
 5. Produce post-run distribution analysis before increasing risk.
+
+## On Options
+
+Based on extensive empirical scans across 12 hours of observation logs (`logs/obs-long-12h`):
+- **Put-Call Parity Arbitrage (`C - P = S - K`)**: **0.0%** profitable opportunities found across all strikes (950, 1000, 1050). The exchange intrinsically bounds options pricing tightly within the bid-ask spread of the underlying components.
+- **Box Spreads**: **0** profitable box spread arbitrages found. The cost of legging into or out of a multi-leg options box always identically matches or exceeds the theoretical value of the spread (`K2 - K1`).
+
+**Conclusion**: The options market in this environment is 100% efficient regarding risk-free structural arbitrage. Do not dedicate execution bandwidth to options parity bots unless the exchange mechanics fundamentally change.

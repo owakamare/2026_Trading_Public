@@ -2,55 +2,121 @@
 
 ## Motivation
 
-The competition pricing engine does not enforce a rigid arbitrage-free bound between the ETF and its underlying components (A, B, C).
+This strategy targets the cleanest structural identity in Case 1:
 
-Per the case packet, `ETF = 1*A + 1*B + 1*C`, and participants can freely swap between the ETF and its components for a flat fee of 5 ticks.
+- `ETF = A + B + C`
+- and the exchange offers a direct `toETF` / `fromETF` swap for a flat `5` tick fee.
 
-However, analysis of 12 hours of observation logs reveals that the ETF is systematically and persistently mispriced relative to the fair value of its components:
-- A profitable arbitrage opportunity (after accounting for spread costs and the 5-tick swap fee) exists on **35.2% of all ticks**.
-- The mean profit when an arbitrage exists is **~8.7 ticks** (before the 5-tick swap fee, netting ~3.7 ticks per swap).
-- Discrepancies can be massive, with the ETF deviation exceeding 10 ticks 45% of the time, and max arb profits in a single snapshot reaching 140 ticks.
-- This strategy is highly complementary to existing strategies (like `rates_news_micro`), as it exploits a structural pricing identity rather than statistical or predictive momentum, offering a completely independent, near-riskless profit stream.
+The reason this is interesting is not prediction. It is execution. When the ETF top of book drifts away from the component basket top of book by more than the swap fee and spread burden, we can lock the mismatch, swap the inventory, and flatten back toward zero.
 
+Evidence from the existing observation work:
+
+- A profitable ETF-vs-components arbitrage opportunity exists on **35.2% of all ticks**.
+- Mean gross profit when an arbitrage exists is about **8.7 ticks**, which is about **3.7 ticks net** after the `5` tick swap fee.
+- The ETF deviation exceeds **10 ticks** on **45%** of snapshots, and the largest observed single-snapshot opportunity reached about **140 ticks**.
+
+Why this bot is useful relative to other ETF bots:
+
+- `etf_basket_rv_bot` is a short-horizon valuation/convergence bot on ETF residuals.
+- `etf_swap_arb.py` is a stricter structural bot: it only trades when there is a directly swappable top-of-book mismatch.
+- It is complementary to the news/rates bots because it does not rely on macro prediction at all.
+
+This refactor keeps the blunt structural personality of the legacy bot, but makes it less gullible: entries are now cost-aware, size scales with edge, open entry legs are canceled before swap, and any leftover inventory is actively repaired.
 
 ## Signal Definition
 
-The signal is a pure pricing identity calculated on the Top of Book (TOB):
-- **Component Fair Value (Bid side):** `Component_Bids = A_bid + B_bid + C_bid`
-- **Component Fair Value (Ask side):** `Component_Asks = A_ask + B_ask + C_ask`
+The core raw edge is still the same:
 
-The arbitrage triggers when:
-- **Buy-side Arb (ETF is relatively cheap):** `Component_Bids - ETF_ask - SWAP_FEE >= min_arb_profit`
-- **Sell-side Arb (ETF is relatively rich):** `ETF_bid - Component_Asks - SWAP_FEE >= min_arb_profit`
+- Buy-side arb: `raw_from_edge = (A_bid + B_bid + C_bid) - ETF_ask - 5`
+- Sell-side arb: `raw_to_edge = ETF_bid - (A_ask + B_ask + C_ask) - 5`
 
+The bot no longer uses only a fixed raw threshold. It computes a required edge:
+
+- `required_edge = min_arb_profit + entry_spread_cost_mult * spread_sum + entry_edge_per_inventory_unit * inventory_pressure`
+
+where:
+
+- `spread_sum = ETF_spread + A_spread + B_spread + C_spread`
+- `inventory_pressure = max(abs(ETF_pos), abs(A_pos), abs(B_pos), abs(C_pos))`
+
+A candidate is tradable only if:
+
+- `raw_edge >= required_edge`
+- quote freshness and spread guards pass
+- size is available from both top-of-book depth and position caps
+- optional `min_edge_to_spread_ratio` passes
+
+Sizing is also edge-aware:
+
+- `qty = entry_size_intercept + floor((raw_edge - required_edge) / edge_per_extra_unit)`
+- then capped by book depth, position limits, and `max_arb_size`
+
+So this version behaves like: stronger dislocation, bigger sweep.
 
 ## Execution / Thesis
 
-The execution is straightforward since this is a structural arbitrage:
-1. When a profitable deviation is detected, the bot submits all 4 legs (1 ETF + 1 A + 1 B + 1 C) to lock in the discrepancy.
-	- For buy-side arb: Buy 1 ETF, Sell 1 A, Sell 1 B, Sell 1 C.
-	- For sell-side arb: Sell 1 ETF, Buy 1 A, Buy 1 B, Buy 1 C.
-2. It waits a brief moment (`--post-legs-settle-seconds`, default `0.10`) for fills.
-3. It executes the corresponding swap (`fromETF` or `toETF`) using the **actually filled inventory** to avoid overswapping on partial fills.
+Execution is still intentionally simple and taker-oriented:
 
-Market orders are used by default (`--use-market-orders`) to prioritize speed. You can switch to marketable limits with `--use-limit-orders`.
+1. Detect the stronger of the two structural opportunities: `buy_etf` or `sell_etf`.
+2. Submit the 4 entry legs using market orders by default.
+3. Order the legs using `leg_priority_mode`; default is `bottleneck_first`, which hits the most fragile leg first.
+4. Wait briefly for fills.
+5. Cancel any still-open entry orders before deriving swap size.
+6. Compute the swap size from actual inventory, not intended size.
+7. Submit the corresponding swap (`fromETF` or `toETF`).
+8. If residual inventory remains, submit repair/flatten orders to get back toward flat.
+
+That is the right execution style for this alpha. This is not a passive market-making problem. The edge lives in a transient structural mismatch, so speed and cleanup matter more than queue position.
+
+Two execution modes are available:
+
+- Default: `--force-market-orders`
+  - best when we care more about certainty of completion than shaving a tick
+- Optional: `--use-limit-orders --marketable-limit-improve-ticks N`
+  - sends aggressive marketable limits instead of true market orders
+  - useful only if live slippage is the main problem and we are willing to tolerate more missed legs
+
+In practice, the default market-order path is the intended mode for this bot.
 
 ## Risk Controls
 
-This strategy is inherently low-risk due to the immediate offsetting of positions via swaps, but includes the following guards:
-- **Max Net Position Limits:** Hard caps on `max_net_etf` and `max_net_stock` (default 25) prevent the bot from accumulating large unintentional positions if the swap somehow fails or legs are partially filled.
-- **Max Leg Spread Guard:** `max_leg_spread` (default 10) prevents execution during periods of extreme illiquidity on any single asset, protecting against massive market order slippage.
-- **Quote Freshness Guard:** `max_component_age_seconds` (default `1.0`) blocks decisions on stale top-of-book snapshots.
-- **News Suspend Guards:** Suspends trading and cancels open orders for `flatten_on_news_seconds` during known high-volatility events (CPI, earnings, FedSpeak) where spreads might gap uncontrollably.
-- **In-flight Lock:** The `arb_in_flight` boolean prevents concurrent execution of multiple arb sweeps, ensuring one clean round-trip (4 legs + swap) happens before the next is attempted.
+- Position caps: `max_net_etf`, `max_net_stock`
+- Spread guard: `max_leg_spread`
+- Freshness guard: `max_component_age_seconds`
+- Optional edge quality filter: `min_edge_to_spread_ratio`
+- Cost-aware entry bar: `entry_spread_cost_mult`, `entry_edge_per_inventory_unit`
+- Optional flat-start rule: `require_flat_before_entry`
+- Entry-order cleanup before swap: `cancel_open_entry_orders_before_swap`
+- Residual inventory repair: `repair_residual_positions`, `repair_with_market_orders`, `repair_cooldown_seconds`
+- Cooldowns: `cooldown_after_arb_seconds`, `news_suspend_seconds`
+- Resolution cleanup: `flatten_on_resolution`
+
+This bot is still not risk-free. The main failure mode is legging risk: fills arrive unevenly, the clean swap quantity is smaller than planned, and the leftover needs to be flattened at worse prices. The new repair logic is there to contain exactly that failure mode rather than ignore it.
 
 ## Tuning Guidance
 
-- `min_arb_profit`: The most important knob. Lowering it (e.g., to `1.0` or `0.0`) increases trade frequency significantly but leaves less room for slippage. Raising it (e.g., to `3.0` or `4.0`) ensures only the highest-conviction, safest arbs are taken.
-- `use_market_orders`: If set to `False` (via `--use-limit-orders`), the bot will try to use limit orders. This avoids slippage but introduces the risk of "legging risk" (getting filled on some legs but not all). Given the size of the mispricing, market orders are strongly recommended.
-- `cooldown_after_arb_seconds`: Throttle to prevent spamming the exchange. Can be lowered (e.g., `0.5`) for more aggressive execution if the exchange limits allow.
-- `max_component_age_seconds`: Raise this if feed latency is noisy; lower it for stricter data freshness.
-- `post_legs_settle_seconds`: Increase if swaps are failing due to partial fills arriving late.
+Tune in this order:
+
+1. `min_arb_profit`
+   - higher means fewer but safer cycles
+   - lower means more activity but more slippage exposure
+2. `entry_spread_cost_mult`
+   - raises the bar when current spread burden is wide
+   - this is the main “don’t be dumb in ugly books” knob
+3. `entry_size_intercept` and `edge_per_extra_unit`
+   - control how aggressively size scales with conviction
+   - larger intercept = bigger base sweep
+   - smaller `edge_per_extra_unit` = faster scaling
+4. `leg_priority_mode`
+   - `bottleneck_first` is the safest default
+   - `etf_first` can make sense if ETF is usually the fast-moving leg
+5. `post_legs_settle_seconds`, `post_cancel_settle_seconds`, `post_swap_settle_seconds`
+   - increase slightly if fills/swap responses are arriving later than expected
+6. `min_edge_to_spread_ratio`
+   - useful as a second-pass quality filter once raw edge thresholding is roughly right
+   - helps reject cycles where the apparent edge is small relative to total microstructure burden
+7. `repair_residual_positions`
+   - leave this on unless you explicitly want to study raw residual exposure
 
 ## Baseline Run
 
@@ -58,16 +124,83 @@ This strategy is inherently low-risk due to the immediate offsetting of position
 python strategies/etf_swap_arb.py \
   --duration 900 \
   --min-arb-profit 2.0 \
-  --max-arb-size 10 \
+  --entry-spread-cost-mult 0.25 \
+  --entry-edge-per-inventory-unit 0.5 \
+  --entry-size-intercept 3 \
+  --edge-per-extra-unit 2.0 \
+  --max-arb-size 20 \
+  --max-leg-spread 10 \
+  --max-component-age-seconds 1.0 \
+  --force-market-orders \
+  --leg-priority-mode bottleneck_first \
+  --cancel-open-entry-orders-before-swap \
+  --post-legs-settle-seconds 0.10 \
+  --post-cancel-settle-seconds 0.05 \
+  --post-swap-settle-seconds 0.05 \
+  --repair-residual-positions \
+  --repair-with-market-orders \
+  --repair-residual-seconds 0.10 \
+  --refresh-interval-seconds 0.25 \
+  --cooldown-after-arb-seconds 0.50 \
+  --status-interval-seconds 5.0 \
+  --news-suspend-seconds 2.0 \
+  --cancel-on-news \
+  --flatten-on-resolution \
+  --max-net-etf 25 \
+  --max-net-stock 25 \
   --log-dir logs/etf-swap-arb-live-$(date +%Y%m%d-%H%M%S)
 ```
 
+Legacy reference run:
+
+```bash
 python strategies/old_etf_swap_arb.py \
   --duration 900 \
   --min-arb-profit 2.0 \
-  --max-arb-size 40 \
+  --max-arb-size 20 \
   --log-dir logs/etf-swap-arb-live-$(date +%Y%m%d-%H%M%S)
+```
+
+## Logs And Artifacts
+
+Each run writes into its `--log-dir`:
+
+- `strategy.log`
+  - human-readable runtime logs
+  - includes `cycle_start`, `swap_submit`, `swap_response`, `repair_start`, `cycle_closed`, and periodic `status`
+- `run_params.json`
+  - exact CLI args and working directory for reproducibility
+- `events.jsonl`
+  - raw exchange/runtime event stream from the shared live client layer
+
+The most useful cycle-level fields are:
+
+- `raw_edge`
+  - gross swap arb edge before extra guards
+- `req_edge`
+  - the dynamically required entry bar after spread and inventory penalties
+- `matched_fill_ticks`
+  - realized fill-quality proxy from the actual filled legs
+- `est_pnl_delta`
+  - estimated account-PnL change over the cycle
+- `residual_after`
+  - leftover inventory after swap plus repair
+
+The status line also reports:
+
+- `candidate`
+  - what the bot would trade right now if nothing is in flight
+- `active`
+  - the currently executing arb cycle, if any
+- `last_cycle`
+  - a compact summary of the most recent completed cycle
+
+That makes this bot much easier to debug than the legacy version: we can inspect not just whether it traded, but whether the predicted edge actually survived fills, swap sizing, and repair.
+
 ## Known Limitations
 
-- **Legging Risk / Slippage:** Because market orders are sent for 4 different assets sequentially, the price of the later assets might move before the order arrives. A `min_arb_profit` buffer is required to absorb this slippage.
-- **Swap Failure:** If swap calls fail repeatedly due to exchange-side issues, the bot can still be left with residual inventory. Position caps help contain this, and `--flatten-on-resolution` helps force cleanup at market resolution.
+- This is still a sequential 4-leg taker strategy; there is no true atomic basket order.
+- `matched_fill_ticks` is better than the old estimated counter, but it still does not capture every downstream repair-path nuance perfectly.
+- If the exchange sends fills/cancels more slowly than expected, the timing knobs may need to be relaxed.
+- In multi-bot runs, account-level `pnl` and `cash` in status logs are shared-account values, so cycle attribution is most reliable in isolated runs.
+- The residual repair path is intentionally aggressive; in very noisy books it can save risk while giving back some edge.

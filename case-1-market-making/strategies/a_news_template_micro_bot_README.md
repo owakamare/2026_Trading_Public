@@ -1,203 +1,99 @@
-# A News Template Micro Bot
+# Stock A Value-Arb Bot
 
-## Motivation
+## Overview
 
-This strategy targets short-horizon price reaction in `A` after unstructured company `News` headlines.
+The **Stock A Value-Arb Bot** is an event-driven taker strategy designed to capture price-to-value discrepancies in Stock A. Following the UChicago Trading Competition's latest environment updates, Stock A's price is anchored by a fundamental mathematical identity. This bot "Value Arbs" the market by calculating the ground-truth fair value and trading aggressively toward it whenever a deviation occurs.
 
-Evidence from [news_earnings_modeling_first_principles.md](/users/8/joh22439/home/personal/UChicago-Trading-Competiton/case-1-market-making/logs/research-20260404/news_earnings_modeling_first_principles.md) and [news_earnings_first_principles_metrics.json](/users/8/joh22439/home/personal/UChicago-Trading-Competiton/case-1-market-making/logs/research-20260404/news_earnings_first_principles_metrics.json):
+---
 
-- Company `News` templates are repeated and stable:
-  - substantial logs: `36` unique templates over `96` events.
-  - templates with repeated samples show strong sign consistency:
-    - `n>=2`: `27/27` templates have >=80% consistent 2s sign.
-    - `n>=3`: `19/19`.
-    - `n>=4`: `11/11`.
-- `News` events are `A`-specific in the data (`96/96` mention `A`).
-- Company news is not huge in count vs CPI/FedSpeak, but each event can move `A` meaningfully:
-  - mean `|ΔA@2s| ≈ 16.5` ticks in substantial logs.
+## Fundamental Valuation
 
-Why this complements current bots:
+Stock A is a small-cap equity whose **Fair Value** is derived from its latest reported Earnings Per Share (EPS) and a calibrated price baseline:
 
-- It is orthogonal to rates-tilt and parity signals.
-- It captures template-specific reaction structure that generic sentiment often misses.
+$$ \text{Fair Value} = \text{Baseline} + (\text{EPS} \times 14.0 \times \text{Multiplier}) $$
 
-## Signal Definition
+- **PE Multiplier**: Baseline is `14.0`, typically scaled by a factor of ~10.7 for Stock A.
+- **Auto-Calibration**: The bot anchors its `Baseline` to the initial market price to resolve the ~1100 tick discrepancy.
+- **EPS Source**: Real-time structured news events.
 
-Signal source hierarchy:
+---
 
-1. Template map (preferred)
-   - exact `content` lookup in `company_news_template_map.json`.
-   - learned score is shrinkage-regularized:
-     - `score = mean_delta * n / (n + K)`.
-2. Keyword fallback (optional)
-   - `score = #positive_tokens - #negative_tokens`.
-   - used only when template is unseen (by default).
+## Signal Hierarchy & Precedence
 
-Direction:
+The bot maintains a stateful estimate of `current_eps` and `fair_value`. It evaluates signals with the following priority:
 
-- `score > 0` -> long `A`
-- `score < 0` -> short `A`
+### 1. Value Delta (Primary)
+- **Calculation**: $\text{Edge} = \text{Mid Price} - \text{Fair Value}$.
+- **Triggers**:
+    - **Enter Long**: if $\text{Mid} < \text{FairValue} - \text{min\_value\_edge}$.
+    - **Enter Short**: if $\text{Mid} > \text{FairValue} + \text{min\_value\_edge}$.
+- **Precedence**: This logic overrides all sentiment-based signals. If the value delta is significant, the bot will hit the market for full size (`--max-units`).
 
-Template quality gates:
+### 2. Sentiment Leads (Secondary/fallback)
+- **Source**: Unstructured news headlines.
+- **Logic**: Uses learned **Templates** and **Keyword** scoring to anticipate price moves.
+- **Role**: Serves as a "Lead Indicator" to enter positions *before* the structured earnings message arrives, or as a secondary check when the stock is at fair value.
 
-- `n >= --template-min-samples`
-- `directional_hit_rate >= --template-min-hit-rate`
-- `|score| >= --template-min-abs-score`
+---
 
-Trade-all mode:
+## Execution Logic
 
-- `--template-trade-all-signals` bypasses template quality gates and trades every non-zero learned template score.
-- with `--template-proportional-sizing`, trade-all mode now anchors from `0` (not `--template-min-abs-score`), so very small non-zero template scores still map to at least 1 unit.
+### Value-Driven Holding
+Unlike traditional news bots that exit after a fixed timer (e.g., 2 seconds), the Value-Arb bot holds its position as long as the market remains "Away" from the Fair Value.
+- **Profit Capture**: The bot exits automatically when the market price converges to within $0.5 \times \text{min\_value\_edge}$ of the Fair Value.
 
-Overlap guard:
+### Risk Controls
+- **Adverse Move Stop**: Closes position if the stock moves against us by more than `--adverse-move-ticks`.
+- **Take Profit**: Hard exit if we capture more than `--take-profit-ticks`.
+- **Macro Overlap Block**: (Optional) Suspends trading during CPI or FedSpeak bursts to avoid volatility spikes.
 
-- skip company-news signal if near CPI/FedSpeak/Earnings within configured windows.
+---
 
-## Execution / Thesis
+## Configuration Reference (CLI)
 
-- Single-symbol taker on `A` using the same modern runtime/executor pattern as the newer bots.
-- Position target is driven by signal sign + sizing rule.
-- Sizing:
-  - proportional sizing for template signals (optional), anchored by `--template-score-at-max-units`,
-  - step-size sizing fallback via `--signal-strength-per-extra-unit`.
-- `--initial-size` is the execution clip size used by the shared taker executor (not the signal target position itself).
-- Fast-horizon strategy:
-  - signal active for `--signal-window-seconds`,
-  - exits by adverse / take-profit / time-stop.
-  - time-stop uses score-aware hold timing, including a score-proportional max-hold envelope.
+### Fundamental Parameters
+- `--price-baseline` (float, default: `1100.0`): The baseline anchor price for Stock A.
+- `--pe-multiplier` (float, default: `10.7`): The scalar applied to the PE move (calculated from log regression).
+- `--auto-anchor` (bool, default: `True`): Automatically aligns the `price-baseline` to the market mid on the first quote.
+- `--min-value-edge` (float, default: `1.0`): The tick-gap required to enter or hold a valuation trade.
+- `--pe-ratio` (float, default: `14.0`): The fundamental P/E multiplier.
+- `--initial-eps` (float, default: `2.0`): The starting EPS estimate.
 
-## Risk Controls
+### Position & Sizing
+- `--max-units` (int, default: `5`): Maximum net position the bot can hold.
+- `--initial-size` (int, default: `1`): The clip size for the taker executor.
+- `--force-market-orders`: Always uses Market orders for entries and exits.
 
-- Position cap: `--max-units`
-- Spread gate: `--max-symbol-spread`
-- Freshness gate: `--max-component-age-seconds`
-- Entry/exit pacing:
-  - `--stale-order-seconds`
-  - `--min-trade-cooldown-seconds`
-- Exit controls:
-  - `--min-hold-seconds`
-  - `--max-hold-seconds`
-  - `--adverse-move-ticks`
-  - `--take-profit-ticks`
-- Event overlap gates:
-  - `--macro-overlap-block-seconds`
-  - `--earnings-overlap-block-seconds`
-- Resolution safety:
-  - `--resolution-flatten`
-  - `--resolution-cooldown-seconds`
+### Sentiment & Timers (Secondary)
+- `--use-template-scores`: Enables learned template scores from `company_news_template_map.json`.
+- `--use-keyword-fallback`: Enables keyword-based scoring for novel headlines.
+- `--min-hold-seconds`: Minimum time to hold an entry (to avoid micro-churn).
+- `--max-hold-seconds`: Maximum time to hold a *sentiment-based* trade.
 
-## Tuning Guidance
+---
 
-Tune in this order:
+## Baseline Run Command
 
-1. `--template-min-samples`, `--template-min-hit-rate`, `--template-min-abs-score`
-   - higher => cleaner but fewer template trades.
-2. `--macro-overlap-block-seconds`, `--earnings-overlap-block-seconds`
-   - larger => less contamination, lower frequency.
-3. `--template-score-at-max-units`, `--max-units`
-   - controls risk/size elasticity.
-4. exit controls (`--adverse-move-ticks`, `--take-profit-ticks`, `--max-hold-seconds`)
-   - controls stop aggressiveness vs winner capture.
-5. score-aware hold envelope:
-   - `--max-hold-seconds-per-entry-strength` and `--max-hold-seconds-cap`
-   - lets strong templates hold longer while weak templates stay short.
-
-## Build Artifact
-
-Generate template map from logs:
-
-```bash
-python research/company_news_template_learner.py \
-  --logs-root logs \
-  --out-json research/artifacts/company_news_template_map.json \
-  --horizon-seconds 2.0 \
-  --overlap-window-seconds 2.0 \
-  --shrinkage-k 5.0 \
-  --min-clean-samples 2 \
-  --min-log-size-mb 8.0 \
-  --include-obs-logs
-```
-
-## Baseline Run
-
-From `case-1-market-making/`:
+Run the bot with standard risk limits for Stock A:
 
 ```bash
 python strategies/a_news_template_micro_bot.py \
-  --duration 900 \
   --symbol A \
   --initial-size 2 \
-  --max-units 6 \
+  --max-units 10 \
+  --min-value-edge 1.0 \
+  --pe-ratio 14.0 \
+  --initial-eps 2.0 \
+  --auto-anchor \
   --force-market-orders \
-  --use-template-scores \
-  --template-score-map-path research/artifacts/company_news_template_map.json \
-  --template-min-abs-score 3.0 \
-  --template-min-samples 2 \
-  --template-min-hit-rate 0.55 \
-  --template-proportional-sizing \
-  --template-score-at-max-units 35.0 \
-  --use-keyword-fallback \
-  --keyword-min-abs-score 1.0 \
-  --macro-overlap-block-seconds 2.0 \
-  --earnings-overlap-block-seconds 2.0 \
-  --signal-window-seconds 2.0 \
-  --min-hold-seconds 0.40 \
-  --base-hold-seconds 0.90 \
-  --max-hold-seconds 2.5 \
-  --max-hold-seconds-per-entry-strength 0.15 \
-  --max-hold-seconds-cap 5.0 \
-  --adverse-move-ticks 10.0 \
-  --take-profit-ticks 16.0 \
-  --max-symbol-spread 20 \
-  --max-component-age-seconds 1.0 \
-  --stale-order-seconds 0.75 \
+  --max-symbol-spread 15 \
   --min-trade-cooldown-seconds 0.5 \
-  --resolution-flatten \
-  --resolution-cooldown-seconds 60 \
-  --refresh-interval-seconds 0.20 \
-  --status-interval-seconds 5.0 \
-  --log-dir logs/a-news-template-micro-live-$(date +%Y%m%d-%H%M%S)
+  --log-dir logs/a-value-bot-live
 ```
 
-Aggressive all-signals variant:
-
-```bash
-python strategies/a_news_template_micro_bot.py \
-  --duration 900 \
-  --symbol A \
-  --initial-size 3 \
-  --max-units 20 \
-  --force-market-orders \
-  --use-template-scores \
-  --template-score-map-path research/artifacts/company_news_template_map.json \
-  --template-trade-all-signals \
-  --template-proportional-sizing \
-  --template-score-at-max-units 35.0 \
-  --use-keyword-fallback \
-  --keyword-min-abs-score 1.0 \
-  --macro-overlap-block-seconds 2.0 \
-  --earnings-overlap-block-seconds 2.0 \
-  --signal-window-seconds 2.0 \
-  --min-hold-seconds 0.40 \
-  --base-hold-seconds 0.90 \
-  --max-hold-seconds 2.5 \
-  --max-hold-seconds-per-entry-strength 0.15 \
-  --max-hold-seconds-cap 5.0 \
-  --adverse-move-ticks 10.0 \
-  --take-profit-ticks 16.0 \
-  --max-symbol-spread 20 \
-  --max-component-age-seconds 1.0 \
-  --stale-order-seconds 0.75 \
-  --min-trade-cooldown-seconds 0.5 \
-  --resolution-flatten \
-  --resolution-cooldown-seconds 60 \
-  --refresh-interval-seconds 0.20 \
-  --status-interval-seconds 5.0 \
-  --log-dir logs/a-news-template-micro-live-$(date +%Y%m%d-%H%M%S)
-```
-
-## Known Limitations
-
-- Company `News` sample size is still smaller than CPI/FedSpeak; low-sample templates need shrinkage and conservative sizing.
-- Template semantics are simulator-regime dependent; map should be refreshed as logs evolve.
-- Event clustering is common; overlap filters are required to avoid attribution leakage.
+## Status Monitoring
+The info logs (`strategy.log`) provide a real-time status update every 5 seconds:
+`status pnl=1200 bot_pnl=550 pos=10 mid=1130 fv=1142.5 eps=1.05 ...`
+- **fv**: Our current calculation of Stock A's fair value.
+- **eps**: The latest reported EPS value.
+- **pnl**: Overall account P&L.

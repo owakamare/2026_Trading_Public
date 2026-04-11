@@ -14,6 +14,11 @@ There is also now a sidecar-oriented binary for future Python integration:
 - binary: `sidecar`
 - integration notes: [SIDECAR_INTEGRATION.md](/users/8/joh22439/home/personal/UChicago-Trading-Competiton/case-1-market-making/native-client-rs/SIDECAR_INTEGRATION.md)
 
+There is also now a direct Rust port of the legacy ETF swap arb bot:
+
+- binary: `old_etf_swap_arb`
+- source: [old_etf_swap_arb.rs](/users/8/joh22439/home/personal/UChicago-Trading-Competiton/case-1-market-making/native-client-rs/src/bin/old_etf_swap_arb.rs)
+
 ## Protocol Source
 
 `proto/service.proto` is reconstructed from the serialized descriptor in:
@@ -67,6 +72,26 @@ cargo run --release --bin sidecar -- --host HOST:3333 --username USERNAME --pass
 
 It reads JSONL commands on `stdin` and emits JSONL events on `stdout`.
 See [SIDECAR_INTEGRATION.md](/users/8/joh22439/home/personal/UChicago-Trading-Competiton/case-1-market-making/native-client-rs/SIDECAR_INTEGRATION.md) for the protocol and migration plan.
+
+## ETF Swap Arb Bot
+
+The Rust port of the legacy ETF swap arb bot can be run from the repo root with:
+
+```bash
+cargo run --manifest-path case-1-market-making/native-client-rs/Cargo.toml --release --bin old_etf_swap_arb -- \
+  --env-file case-1-market-making/.env \
+  --duration 900 \
+  --min-arb-profit 2.0 \
+  --max-arb-size 20 \
+  --log-dir case-1-market-making/logs/etf-swap-arb-rust-$(date +%Y%m%d-%H%M%S)
+```
+
+It keeps the legacy strategy shape:
+
+- watches `A`, `B`, `C`, and `ETF`
+- uses the current 2026 exchange stream and swap interface
+- submits 4 entry legs, then waits for fill/position events (up to `--post-legs-settle-seconds`) to derive clean swap size from live inventory before submitting `toETF` / `fromETF`
+- writes `strategy.log`, `events.jsonl`, and `run_params.json` into the chosen log directory
 
 ## Known Gaps (Prototype Scope)
 

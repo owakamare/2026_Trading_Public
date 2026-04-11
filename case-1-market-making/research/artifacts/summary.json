@@ -1,8 +1,8 @@
 {
   "artifacts_dir": "/users/8/joh22439/home/personal/UChicago-Trading-Competiton/case-1-market-making/research/artifacts",
-  "fill_count": 2412,
-  "pathology_count": 2553,
-  "run_count": 54,
-  "strategy_trade_close_count": 34,
-  "trade_count": 1235
+  "fill_count": 25128,
+  "pathology_count": 75001,
+  "run_count": 244,
+  "strategy_trade_close_count": 3949,
+  "trade_count": 18591
 }

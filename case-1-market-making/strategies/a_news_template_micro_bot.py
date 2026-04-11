@@ -25,6 +25,7 @@ from case1_action_engine import (  # noqa: E402
 )
 from case1_live_tools import NotebookXChangeClient, load_env_file  # noqa: E402
 from case1_logging import configure_strategy_logging, write_run_metadata  # noqa: E402
+from case1_valuation import Case1Valuer  # noqa: E402
 
 
 LOG = logging.getLogger("a_news_template")
@@ -55,6 +56,13 @@ class BotConfig:
 
     macro_overlap_block_seconds: float = 2.0
     earnings_overlap_block_seconds: float = 2.0
+
+    min_value_edge: float = 1.0  # Ticks of edge required to enter/hold
+    pe_ratio: float = 14.0
+    initial_eps: float = 2.0
+    price_baseline: float = 1100.0
+    pe_multiplier: float = 10.7  # (From regression: 150 / 14.0 ≈ 10.7)
+    auto_anchor: bool = True
 
     min_hold_seconds: float = 0.40
     base_hold_seconds: float = 0.90
@@ -110,6 +118,11 @@ class ANewsTemplateMicroBot(NotebookXChangeClient):
 
         exec_cfg = config.execution_config()
         self.executor = SingleSymbolTakerExecutor(self, self.symbol, exec_cfg, LOG, dry_run=dry_run)
+
+        self.current_eps: float = config.initial_eps
+        self.price_baseline: float = config.price_baseline
+        self.fair_value: float = 0.0
+        self.calibrated: bool = False
 
         self.signal_set_at: float = float("-inf")
         self.signal_direction: int = 0
@@ -447,24 +460,54 @@ class ANewsTemplateMicroBot(NotebookXChangeClient):
         hold_time = self.executor.hold_time(now)
         hold_limit = self._position_hold_limit()
 
+        # 1. Update Valuation Ground Truth
+        # P = Baseline + ESP * PE * Mult
+        self.fair_value = Case1Valuer.value_stock_a(
+            self.current_eps,
+            baseline=self.price_baseline,
+            pe_multiplier=self.config.pe_multiplier
+        )
+
+        # The signal now primarily comes from the delta between mid and fair_value
+        val_target = 0
+        if state is not None:
+            mid = state["mid"]
+            fv = self.fair_value
+            edge = self.config.min_value_edge
+
+            if mid < fv - edge:
+                val_target = self.config.max_units
+            elif mid > fv + edge:
+                val_target = -self.config.max_units
+            elif pos != 0:
+                # Tighten exit condition: if we are within half the edge of FV, we've captured the move
+                if abs(mid - fv) < edge * 0.5:
+                    val_target = 0
+
+        # Template/Keyword signal can still serve as a lead or auxiliary signal
+        # but the Fair Value derived from structured earnings is the primary anchor.
         signal_units = 0
         if signal is not None and state is not None and self._quotes_ok_for_entry(state):
             signal_units = self._target_units_from_signal(signal)
 
-        if pos != 0:
-            target = pos
-            reason = "hold"
+        # Precedence: 1. Valuation, 2. Sentiment Signal (if we are flat)
+        target = val_target
+        reason = "value_target" if val_target != 0 else "value_flat"
 
+        if target == 0 and signal_units != 0:
+            target = signal_units
+            reason = str(signal.get("source", "signal"))
+
+        if pos != 0:
+            # If we already have a position, decide whether to hold or exit
             if self.market_resolved_at > float("-inf") and self.config.resolution_flatten:
                 target = 0
                 reason = "market_resolved"
-            elif signal is not None and signal_units != 0 and signal_units * pos < 0:
+            elif target != 0 and target * pos < 0:
                 target = 0
                 reason = "signal_flip"
-            elif signal is not None and signal_units != 0 and signal_units * pos > 0 and abs(signal_units) > abs(pos):
-                target = signal_units
-                reason = "signal_scale_in"
-
+            
+            # Adverse move/Take profit can still apply as hard stops
             move = None if state is None else self.executor.post_entry_move_ticks(float(state["mid"]))
             if (
                 target != 0
@@ -485,26 +528,31 @@ class ANewsTemplateMicroBot(NotebookXChangeClient):
                 target = 0
                 reason = f"take_profit move={move:.2f}"
             elif target != 0 and hold_time is not None and hold_time >= hold_limit:
-                target = 0
-                reason = f"time_stop hold={hold_time:.2f} limit={hold_limit:.2f}"
+                # Time stop still applies for sentiment-driven entries
+                if reason != "value_target":
+                    target = 0
+                    reason = f"time_stop hold={hold_time:.2f} limit={hold_limit:.2f}"
 
             metadata = self._base_metadata(state, signal, signal_units)
-            metadata["hold_limit"] = hold_limit
-            metadata["has_inventory"] = 1
+            metadata.update({
+                "hold_limit": hold_limit,
+                "has_inventory": 1,
+                "fair_value": float(self.fair_value),
+                "eps": float(self.current_eps),
+            })
             if hold_time is not None:
                 metadata["hold_time"] = hold_time
             if move is not None:
                 metadata["move_ticks"] = move
             return target, reason, metadata
 
-        if signal_units == 0:
-            metadata = self._base_metadata(state, signal, signal_units)
-            metadata["has_inventory"] = 0
-            return 0, "flat_wait", metadata
-
         metadata = self._base_metadata(state, signal, signal_units)
-        metadata["has_inventory"] = 0
-        return signal_units, "news_template", metadata
+        metadata.update({
+            "has_inventory": 0,
+            "fair_value": float(self.fair_value),
+            "eps": float(self.current_eps),
+        })
+        return target, reason, metadata
 
     async def _step(self, now: Optional[float] = None) -> None:
         if self.shutting_down:
@@ -534,13 +582,22 @@ class ANewsTemplateMicroBot(NotebookXChangeClient):
 
     async def bot_handle_book_update(self, symbol: str) -> None:
         await super().bot_handle_book_update(symbol)
+        now = time.monotonic()
         if symbol != self.symbol:
             return
         mid = self._top_of_book(symbol).get("mid_px")
         if mid is not None:
             self.latest_mid = float(mid)
-            self.mid_update_time = time.monotonic()
-        await self._step()
+            self.mid_update_time = now
+            if not self.calibrated and self.config.auto_anchor:
+                # FV = Baseline + EPS0 * PE * Mult -> Baseline = FV - EPS0 * PE * Mult
+                # Anchor Baseline such that current Mid == FairValue at start
+                equity_val = self.config.initial_eps * self.config.pe_ratio * self.config.pe_multiplier
+                self.price_baseline = self.latest_mid - equity_val
+                self.calibrated = True
+                LOG.info("CALIBRATION A_Baseline anchored to %.2f (mid=%.1f eps=%.1f)", 
+                         self.price_baseline, self.latest_mid, self.config.initial_eps)
+        await self._step(now)
 
     async def bot_handle_news(self, news_release: dict):
         await super().bot_handle_news(news_release)
@@ -554,6 +611,20 @@ class ANewsTemplateMicroBot(NotebookXChangeClient):
                 self.last_cpi_event_at = now
             elif subtype == "earnings":
                 self.last_earnings_event_at = now
+                new_eps = new_data.get("value")
+                if isinstance(new_eps, (int, float)):
+                    self.current_eps = float(new_eps)
+                    self.fair_value = Case1Valuer.value_stock_a(
+                        self.current_eps,
+                        baseline=self.price_baseline,
+                        pe_multiplier=self.config.pe_multiplier
+                    )
+                    LOG.info(
+                        "earnings_update symbol=%s new_eps=%.4f new_fair_value=%.2f",
+                        self.symbol,
+                        self.current_eps,
+                        self.fair_value,
+                    )
             await self._step()
             return
 
@@ -731,13 +802,14 @@ class ANewsTemplateMicroBot(NotebookXChangeClient):
                 {self.symbol: None if state is None else float(state["mid"])},
             )
             LOG.info(
-                "status pnl=%.2f bot_pnl=%.2f bot_realized=%.2f cash=%s pos=%s mid=%s spread=%s signal=%s hold=%s move=%s open_orders=%d",
+                "status pnl=%.2f bot_pnl=%.2f bot_realized=%.2f cash=%s pos=%s mid=%s fv=%s spread=%s signal=%s hold=%s move=%s open_orders=%d",
                 snap["estimated_pnl"],
                 pnl["marked_pnl_ticks"],
                 pnl["realized_pnl_ticks"],
                 snap["cash"],
                 int(self.positions.get(self.symbol, 0)),
                 None if state is None else round(state["mid"], 2),
+                round(self.fair_value, 2),
                 None if state is None else round(state["spread"], 2),
                 None
                 if signal is None
@@ -809,6 +881,12 @@ async def run_bot(args: argparse.Namespace) -> None:
         resolution_cooldown_seconds=args.resolution_cooldown_seconds,
         refresh_interval_seconds=args.refresh_interval_seconds,
         status_interval_seconds=args.status_interval_seconds,
+        min_value_edge=args.min_value_edge,
+        pe_ratio=args.pe_ratio,
+        initial_eps=args.initial_eps,
+        price_baseline=args.price_baseline,
+        pe_multiplier=args.pe_multiplier,
+        auto_anchor=args.auto_anchor,
     )
 
     bot = ANewsTemplateMicroBot(
@@ -943,6 +1021,15 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--resolution-cooldown-seconds", type=float, default=60.0)
     parser.add_argument("--refresh-interval-seconds", type=float, default=0.20)
     parser.add_argument("--status-interval-seconds", type=float, default=5.0)
+
+    parser.add_argument("--min-value-edge", type=float, default=1.0)
+    parser.add_argument("--pe-ratio", type=float, default=14.0)
+    parser.add_argument("--initial-eps", type=float, default=2.0)
+    parser.add_argument("--price-baseline", type=float, default=1100.0)
+    parser.add_argument("--pe-multiplier", type=float, default=10.7)
+    parser.add_argument("--auto-anchor", dest="auto_anchor", action="store_true")
+    parser.add_argument("--no-auto-anchor", dest="auto_anchor", action="store_false")
+    parser.set_defaults(auto_anchor=True)
 
     return parser.parse_args()
 
